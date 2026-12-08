@@ -1,0 +1,16 @@
+-- Manual / CI diagnostic (run after policies applied).
+-- Expect: zero rows when app.shop_id is set to a shop the session is not allowed to see
+-- after SET LOCAL in a transaction.
+
+-- Example:
+-- BEGIN;
+-- SELECT set_config('app.tenant_id', 'tenant-a', true),
+--        set_config('app.shop_id', '1', true),
+--        set_config('app.user_id', 'u1', true),
+--        set_config('app.internal_shop_id', 'shop-uuid', true),
+--        set_config('app.membership_id', 'm1', true),
+--        set_config('app.role', 'OWNER', true);
+-- SELECT count(*) FROM "InventoryProjection"; -- only shop 1
+-- SELECT set_config('app.shop_id', '999', true);
+-- SELECT count(*) FROM "InventoryProjection"; -- expect 0 under FORCE RLS
+-- ROLLBACK;

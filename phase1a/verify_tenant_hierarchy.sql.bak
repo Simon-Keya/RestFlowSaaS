@@ -1,0 +1,62 @@
+-- Phase 1A verification queries
+-- Run after migration + backfill. All checks should return 0 problem rows
+-- unless labelled as informational.
+
+-- 1. Every discovered legacy shop_id maps to exactly one Shop
+WITH discovered AS (
+  SELECT DISTINCT shop_id AS legacy_shop_id FROM "Event" WHERE shop_id IS NOT NULL AND shop_id <> ''
+  UNION SELECT DISTINCT shop_id FROM "users" WHERE shop_id IS NOT NULL AND shop_id <> ''
+  UNION SELECT DISTINCT shop_id FROM "InventoryProjection" WHERE shop_id IS NOT NULL AND shop_id <> ''
+  UNION SELECT DISTINCT shop_id FROM "InventoryBatch" WHERE shop_id IS NOT NULL AND shop_id <> ''
+  UNION SELECT DISTINCT shop_id FROM "SalesProjection" WHERE shop_id IS NOT NULL AND shop_id <> ''
+  UNION SELECT DISTINCT shop_id FROM "WasteProjection" WHERE shop_id IS NOT NULL AND shop_id <> ''
+  UNION SELECT DISTINCT shop_id FROM "CatalogMenuItem" WHERE shop_id IS NOT NULL AND shop_id <> ''
+)
+SELECT d.legacy_shop_id AS unmapped_or_ambiguous
+FROM discovered d
+LEFT JOIN "shops" s ON s.legacy_shop_id = d.legacy_shop_id
+GROUP BY d.legacy_shop_id
+HAVING COUNT(s.id) <> 1;
+
+-- 2. Every Shop belongs to exactly one existing Tenant
+SELECT s.id, s.legacy_shop_id
+FROM "shops" s
+LEFT JOIN "tenants" t ON t.id = s.tenant_id
+WHERE t.id IS NULL;
+
+-- 3. Memberships reference existing user + tenant
+SELECT m.id FROM "memberships" m
+LEFT JOIN "users" u ON u.id = m.user_id
+LEFT JOIN "tenants" t ON t.id = m.tenant_id
+WHERE u.id IS NULL OR t.id IS NULL;
+
+-- 4. MembershipShop references valid membership + shop in same tenant
+SELECT ms.id
+FROM "membership_shops" ms
+JOIN "memberships" m ON m.id = ms.membership_id
+JOIN "shops" s ON s.id = ms.shop_id
+WHERE m.tenant_id <> s.tenant_id;
+
+-- 5. Informational counts (row counts must match pre-migration baselines)
+SELECT 'Event' AS tbl, COUNT(*) AS n FROM "Event"
+UNION ALL SELECT 'users', COUNT(*) FROM "users"
+UNION ALL SELECT 'InventoryProjection', COUNT(*) FROM "InventoryProjection"
+UNION ALL SELECT 'InventoryBatch', COUNT(*) FROM "InventoryBatch"
+UNION ALL SELECT 'SalesProjection', COUNT(*) FROM "SalesProjection"
+UNION ALL SELECT 'WasteProjection', COUNT(*) FROM "WasteProjection"
+UNION ALL SELECT 'tenants', COUNT(*) FROM "tenants"
+UNION ALL SELECT 'shops', COUNT(*) FROM "shops"
+UNION ALL SELECT 'memberships', COUNT(*) FROM "memberships"
+UNION ALL SELECT 'membership_shops', COUNT(*) FROM "membership_shops";
+
+-- 6. Users without membership under default tenant (should be 0 after backfill)
+SELECT u.id, u.email, u.role
+FROM "users" u
+WHERE NOT EXISTS (
+  SELECT 1 FROM "memberships" m
+  JOIN "tenants" t ON t.id = m.tenant_id AND t.slug = 'default'
+  WHERE m.user_id = u.id
+);
+
+-- 7. Duplicate legacy_shop_id (must be 0)
+SELECT legacy_shop_id, COUNT(*) FROM "shops" GROUP BY legacy_shop_id HAVING COUNT(*) > 1;

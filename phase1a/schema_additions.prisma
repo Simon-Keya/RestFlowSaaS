@@ -1,0 +1,5 @@
+// Historical handover artifact retained for traceability.
+// The Tenant, Shop, Membership and MembershipShop models from this proposal
+// have now been integrated into RestFlow/apps/api/prisma/schema.prisma.
+// Do not append this file to schema.prisma again; that would duplicate models.
+// The canonical Prisma schema is RestFlow/apps/api/prisma/schema.prisma.

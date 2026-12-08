@@ -1,0 +1,38 @@
+// APPEND after review — catalogue ownership (Workstream C)
+// Item remains a global reference catalogue (name, unit, category taxonomy).
+// TenantItem holds tenant-specific commercial configuration.
+// ShopItemConfig holds per-branch availability overlays (not stock — stock stays on InventoryProjection).
+
+model TenantItem {
+  id              String   @id @default(uuid())
+  tenant_id       String
+  item_id         String   // references Item.item_id (operational key)
+  is_active       Boolean  @default(true)
+  display_name    String?
+  default_cost    Decimal? @db.Decimal(18, 6)
+  notes           String?
+  created_at      DateTime @default(now())
+  updated_at      DateTime @updatedAt
+
+  tenant Tenant @relation(fields: [tenant_id], references: [id], onDelete: Cascade)
+
+  @@unique([tenant_id, item_id])
+  @@index([tenant_id, is_active])
+  @@map("tenant_items")
+}
+
+model ShopItemConfig {
+  id           String   @id @default(uuid())
+  shop_id      String   // internal shops.id UUID
+  item_id      String
+  is_available Boolean  @default(true)
+  price_override Decimal? @db.Decimal(18, 2)
+  created_at   DateTime @default(now())
+  updated_at   DateTime @updatedAt
+
+  shop Shop @relation(fields: [shop_id], references: [id], onDelete: Cascade)
+
+  @@unique([shop_id, item_id])
+  @@index([shop_id, is_available])
+  @@map("shop_item_configs")
+}

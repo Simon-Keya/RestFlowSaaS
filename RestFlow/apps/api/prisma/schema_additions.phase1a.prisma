@@ -1,0 +1,95 @@
+// =============================================================================
+// PHASE 1A — Additive multi-tenant hierarchy (PROPOSED)
+// Append to apps/api/prisma/schema.prisma after review.
+// Does NOT modify existing models except adding User.memberships relation.
+// =============================================================================
+
+enum TenantStatus {
+  ACTIVE
+  SUSPENDED
+  CANCELLED
+}
+
+/// Membership role within a tenant (distinct from legacy User.role during transition).
+enum MembershipRole {
+  OWNER
+  ADMIN
+  MANAGER
+  KITCHEN
+  POS
+  VIEWER
+}
+
+model Tenant {
+  id         String       @id @default(uuid())
+  name       String
+  slug       String       @unique
+  status     TenantStatus @default(ACTIVE)
+  created_at DateTime     @default(now())
+  updated_at DateTime     @updatedAt
+
+  shops       Shop[]
+  memberships Membership[]
+
+  @@index([status])
+  @@map("tenants")
+}
+
+model Shop {
+  id             String   @id @default(uuid())
+  tenant_id      String
+  /// Operational shop identifier used by Event, projections, JWT, etc.
+  /// Existing values such as "1" are preserved; never rewrite historical rows.
+  legacy_shop_id String
+  name           String
+  code           String?
+  is_active      Boolean  @default(true)
+  created_at     DateTime @default(now())
+  updated_at     DateTime @updatedAt
+
+  tenant          Tenant           @relation(fields: [tenant_id], references: [id], onDelete: Restrict)
+  membershipShops MembershipShop[]
+
+  @@unique([legacy_shop_id])
+  @@unique([tenant_id, code])
+  @@index([tenant_id])
+  @@index([tenant_id, is_active])
+  @@map("shops")
+}
+
+model Membership {
+  id         String         @id @default(uuid())
+  tenant_id  String
+  user_id    String
+  role       MembershipRole
+  is_active  Boolean        @default(true)
+  created_at DateTime       @default(now())
+  updated_at DateTime       @updatedAt
+
+  tenant Tenant           @relation(fields: [tenant_id], references: [id], onDelete: Cascade)
+  user   User             @relation(fields: [user_id], references: [id], onDelete: Cascade)
+  shops  MembershipShop[]
+
+  @@unique([tenant_id, user_id])
+  @@index([user_id])
+  @@index([tenant_id, is_active])
+  @@map("memberships")
+}
+
+model MembershipShop {
+  id            String   @id @default(uuid())
+  membership_id String
+  /// FK to Shop.id (UUID), not legacy_shop_id
+  shop_id       String
+  created_at    DateTime @default(now())
+
+  membership Membership @relation(fields: [membership_id], references: [id], onDelete: Cascade)
+  shop       Shop       @relation(fields: [shop_id], references: [id], onDelete: Cascade)
+
+  @@unique([membership_id, shop_id])
+  @@index([shop_id])
+  @@map("membership_shops")
+}
+
+// On existing User model, ADD only:
+//   memberships Membership[]
