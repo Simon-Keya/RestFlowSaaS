@@ -1,6 +1,9 @@
 import { toMoneyNumber } from '../../common/utils/money.util';
 // apps/api/src/modules/trace/trace.service.ts
-import { Injectable, Logger, NotFoundException } from '@nestjs/common';
+import { BadRequestException, ForbiddenException, Injectable, Logger, NotFoundException } from '@nestjs/common';
+import { AsyncLocalStorage } from 'node:async_hooks';
+import { TenantScopeContext } from '../../common/database/tenant-scope-context';
+import { withTenantDatabaseScope } from '../../common/database/tenant-transaction';
 import { Prisma } from '@prisma/client';
 import { PrismaService } from '../../../prisma/prisma.service';
 
@@ -54,6 +57,19 @@ type EventRow = Prisma.EventGetPayload<{
 @Injectable()
 export class TraceService {
   private readonly logger = new Logger(TraceService.name);
+  private readonly tenantTx = new AsyncLocalStorage<Prisma.TransactionClient>();
+
+  private get db(): Prisma.TransactionClient | PrismaService {
+    return this.tenantTx.getStore() ?? this.prisma;
+  }
+
+  private withShopScope<T>(shopId: string, work: () => Promise<T>): Promise<T> {
+    const scope = TenantScopeContext.get();
+    if (!scope || scope.shopId !== shopId) {
+      throw new ForbiddenException('Trusted tenant scope is required for trace access');
+    }
+    return withTenantDatabaseScope(this.prisma, scope, (tx) => this.tenantTx.run(tx, work));
+  }
 
   constructor(private readonly prisma: PrismaService) {}
 
@@ -67,6 +83,17 @@ export class TraceService {
   }): Promise<TraceSearchResult> {
     const shopId = opts.shopId?.trim();
     if (!shopId) throw new BadRequestException('Active shop context required');
+    return this.withShopScope(shopId, () => this.searchScoped(opts, shopId));
+  }
+
+  private async searchScoped(opts: {
+    shopId?: string;
+    q?: string;
+    itemId?: string;
+    batchNumber?: string;
+    eventType?: string;
+    limit?: number;
+  }, shopId: string): Promise<TraceSearchResult> {
     const limit = Math.min(Math.max(opts.limit ?? 50, 1), 200);
     const eventTypeFilter = (opts.eventType || '').trim();
     const searchTerm = (opts.q || opts.itemId || '').trim();
@@ -120,7 +147,7 @@ export class TraceService {
     let candidates: EventRow[] = [];
     try {
       this.logger.log(`🔍 Querying with OR:`, JSON.stringify(or, null, 2));
-      candidates = await this.prisma.event.findMany({
+      candidates = await this.db.event.findMany({
         where: or.length > 0 ? { ...where, OR: or } : where,
         include: {
           actor: { select: { name: true, email: true } },
@@ -142,7 +169,7 @@ export class TraceService {
     // Fallback: full recent shop scan (reliable for name search)
     if (candidates.length === 0 || (searchTerm && resolvedIds.length === 0)) {
       this.logger.log(`🔍 Running fallback shop scan...`);
-      const scan = await this.prisma.event.findMany({
+      const scan = await this.db.event.findMany({
         where: {
           shop_id: shopId,
           ...(hasType
@@ -280,7 +307,11 @@ export class TraceService {
   ): Promise<TraceItemResult> {
     shopId = shopId?.trim();
     if (!shopId) throw new BadRequestException('Active shop context required');
-    const events = await this.prisma.event.findMany({
+    return this.withShopScope(shopId, () => this.forItemScoped(itemId, shopId));
+  }
+
+  private async forItemScoped(itemId: string, shopId: string): Promise<TraceItemResult> {
+    const events = await this.db.event.findMany({
       where: {
         shop_id: shopId,
         OR: [
@@ -301,7 +332,7 @@ export class TraceService {
     // Memory-broaden if path filters miss
     let merged = events;
     if (events.length === 0) {
-      const scan = await this.prisma.event.findMany({
+      const scan = await this.db.event.findMany({
         where: { shop_id: shopId },
         include: {
           actor: { select: { name: true, email: true } },
@@ -318,7 +349,7 @@ export class TraceService {
     }
 
     if (merged.length === 0) {
-      const stock = await this.prisma.inventoryProjection.findUnique({
+      const stock = await this.db.inventoryProjection.findUnique({
         where: {
           shop_id_item_id: { shop_id: shopId, item_id: itemId },
         },
@@ -354,7 +385,7 @@ export class TraceService {
       ),
     );
 
-    const stock = await this.prisma.inventoryProjection.findUnique({
+    const stock = await this.db.inventoryProjection.findUnique({
       where: {
         shop_id_item_id: { shop_id: shopId, item_id: itemId },
       },
@@ -379,7 +410,7 @@ export class TraceService {
 
     this.logger.log(`🔍 Resolving item IDs for: "${t}"`);
 
-    const fromItems = await this.prisma.item.findMany({
+    const fromItems = await this.db.item.findMany({
       where: {
         OR: [
           { item_id: { contains: t, mode: 'insensitive' } },
@@ -395,7 +426,7 @@ export class TraceService {
       fromItems.map((r) => r.item_id),
     );
 
-    const fromStock = await this.prisma.inventoryProjection.findMany({
+    const fromStock = await this.db.inventoryProjection.findMany({
       where: {
         OR: [
           { item_id: { contains: t, mode: 'insensitive' } },

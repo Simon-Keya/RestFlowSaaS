@@ -1,6 +1,7 @@
 // apps/api/src/modules/sync/sync.service.ts
 import { BadRequestException, Injectable, Logger } from '@nestjs/common';
 import { EventStoreService } from '../../core/event-store.service';
+import { TenantScopeContext } from '../../common/database/tenant-scope-context';
 
 export type SyncAction = {
   module: string;
@@ -30,6 +31,28 @@ export class SyncService {
   async bulkSync(actions: SyncAction[], actorUserId: string, selectedShopId: string) {
     const shopId = selectedShopId?.trim();
     if (!shopId) throw new BadRequestException('Active shop context required');
+    const scope = TenantScopeContext.get();
+    if (!scope || scope.shopId !== shopId) throw new BadRequestException('Trusted tenant scope is required for offline synchronization');
+    if (!Array.isArray(actions) || actions.length === 0 || actions.length > 100) {
+      throw new BadRequestException('Offline sync requires between 1 and 100 actions');
+    }
+    const seenClientIds = new Set<string>();
+    for (const action of actions) {
+      if (!action || typeof action.client_id !== 'string' || !action.client_id.trim() || action.client_id.length > 128) {
+        throw new BadRequestException('Every offline action requires a stable client_id of at most 128 characters');
+      }
+      if (seenClientIds.has(action.client_id)) throw new BadRequestException(`Duplicate client_id in sync batch: ${action.client_id}`);
+      seenClientIds.add(action.client_id);
+      if (!['receive', 'refill', 'production', 'waste', 'pos', 'payment', 'finished_goods', 'menu'].includes(action.module)) {
+        throw new BadRequestException(`Unsupported offline module: ${action.module}`);
+      }
+      if (!['POST', 'PUT', 'PATCH'].includes(action.method)) throw new BadRequestException('Unsupported offline HTTP method');
+      if (typeof action.endpoint !== 'string' || !action.endpoint.startsWith('/') || action.endpoint.startsWith('//') || action.endpoint.includes('\\')) {
+        throw new BadRequestException('Offline endpoint must be a same-origin API path');
+      }
+      if (action.idempotency_key && action.idempotency_key.length > 200) throw new BadRequestException('Offline idempotency key is too long');
+      if (!action.payload || typeof action.payload !== 'object' || Array.isArray(action.payload)) throw new BadRequestException('Offline action payload must be an object');
+    }
     const results: Array<{
       client_id: string;
       success: boolean;
@@ -59,7 +82,6 @@ export class SyncService {
             method: action.method,
             client_id: action.client_id,
             body: action.payload,
-            synced_at: new Date().toISOString(),
           },
         });
 

@@ -1,27 +1,24 @@
-import { BadRequestException } from '@nestjs/common';
+import { ConflictException, ForbiddenException } from '@nestjs/common';
+import { TenantScopeContext } from '../common/database/tenant-scope-context';
+import type { TenantDatabaseScope } from '../common/database/tenant-transaction';
 import { IdempotencyService } from './idempotency.service';
 
-describe('IdempotencyService tenant scoping', () => {
-  const makeService = () => {
-    const prisma = {
-      event: {
-        findUnique: jest.fn().mockResolvedValue(null),
-      },
-    } as never;
-    return { service: new IdempotencyService(prisma), prisma: prisma as { event: { findUnique: jest.Mock } } };
-  };
+const scope: TenantDatabaseScope = {
+  userId: 'user-a', tenantId: 'tenant-a', shopId: 'shop-a',
+  internalShopId: 'shop-uuid-a', membershipId: 'membership-a', role: 'MANAGER',
+};
 
-  it('namespaces the key by selected shop', async () => {
-    const { service, prisma } = makeService();
-    await service.check('same-client-key', 'shop-a');
-    expect(prisma.event.findUnique).toHaveBeenCalledWith({
-      where: { idempotency_key: 'shop-a:same-client-key' },
-      select: { id: true, payload: true, event_type: true },
-    });
+describe('IdempotencyService tenant boundary', () => {
+  const service = new IdempotencyService({} as never);
+
+  it('rejects checks without trusted tenant scope', async () => {
+    await expect(service.check('key', 'shop-a')).rejects.toThrow(ForbiddenException);
   });
 
-  it('does not allow a missing shop scope', async () => {
-    const { service } = makeService();
-    await expect(service.check('key', '')).rejects.toBeInstanceOf(BadRequestException);
+  it('rejects cross-shop idempotency access before database access', async () => {
+    await TenantScopeContext.run(async () => {
+      TenantScopeContext.set(scope);
+      await expect(service.enforce('key', {}, 'shop-b')).rejects.toThrow(ConflictException);
+    });
   });
 });

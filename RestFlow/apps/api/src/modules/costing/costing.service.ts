@@ -1,5 +1,9 @@
 // apps/api/src/modules/costing/costing.service.ts
-import { BadRequestException, Injectable } from '@nestjs/common';
+import { BadRequestException, ForbiddenException, Injectable } from '@nestjs/common';
+import { Prisma } from '@prisma/client';
+import { AsyncLocalStorage } from 'node:async_hooks';
+import { TenantScopeContext } from '../../common/database/tenant-scope-context';
+import { withTenantDatabaseScope } from '../../common/database/tenant-transaction';
 import { PrismaService } from '../../../prisma/prisma.service';
 
 /**
@@ -51,6 +55,20 @@ export type UnitCostResult = {
 
 @Injectable()
 export class CostingService {
+  private readonly tenantTx = new AsyncLocalStorage<Prisma.TransactionClient>();
+
+  private get db(): Prisma.TransactionClient | PrismaService {
+    return this.tenantTx.getStore() ?? this.prisma;
+  }
+
+  private withShopScope<T>(shopId: string, work: () => Promise<T>): Promise<T> {
+    const scope = TenantScopeContext.get();
+    if (!scope || scope.shopId !== shopId) {
+      throw new ForbiddenException('Trusted tenant scope is required for costing access');
+    }
+    return withTenantDatabaseScope(this.prisma, scope, (tx) => this.tenantTx.run(tx, work));
+  }
+
   constructor(private readonly prisma: PrismaService) {}
 
   private requireShopId(value: string | undefined): string {
@@ -60,6 +78,11 @@ export class CostingService {
   }
 
   async getAvgUnitCost(shopId: string, itemId: string): Promise<UnitCostResult> {
+    const sid = this.requireShopId(shopId);
+    return this.withShopScope(sid, () => this.getAvgUnitCostInternal(sid, itemId));
+  }
+
+  private async getAvgUnitCostInternal(shopId: string, itemId: string): Promise<UnitCostResult> {
     const sid = this.requireShopId(shopId);
     const id = String(itemId || '').trim();
     const empty: UnitCostResult = {
@@ -75,7 +98,7 @@ export class CostingService {
     };
     if (!id) return empty;
 
-    const row = (await this.prisma.inventoryProjection.findUnique({
+    const row = (await this.db.inventoryProjection.findUnique({
       where: { shop_id_item_id: { shop_id: sid, item_id: id } },
       include: { item: { select: { name: true, unit: true } } },
     })) as InventoryCostRow | null;
@@ -188,13 +211,18 @@ export class CostingService {
   }
 
   async getAvgUnitCosts(shopId: string, itemIds: string[]) {
+    const selected = this.requireShopId(shopId);
+    return this.withShopScope(selected, () => this.getAvgUnitCostsInternal(selected, itemIds));
+  }
+
+  private async getAvgUnitCostsInternal(shopId: string, itemIds: string[]) {
     shopId = this.requireShopId(shopId);
     const ids = [...new Set(itemIds.map((id) => id.trim()).filter(Boolean))];
     const costs: Record<string, number> = {};
     const sources: Record<string, string> = {};
     await Promise.all(
       ids.map(async (id) => {
-        const row = await this.getAvgUnitCost(shopId, id);
+        const row = await this.getAvgUnitCostInternal(shopId, id);
         costs[id] = row.avgUnitCost;
         sources[id] = row.costSource;
       }),
@@ -206,7 +234,7 @@ export class CostingService {
     shopId: string,
     itemId: string,
   ): Promise<number> {
-    const events = await this.prisma.event.findMany({
+    const events = await this.db.event.findMany({
       where: {
         shop_id: shopId,
         item_id: itemId,
@@ -236,7 +264,7 @@ export class CostingService {
     shopId: string,
     finishedItemId: string,
   ): Promise<number> {
-    const events = await this.prisma.event.findMany({
+    const events = await this.db.event.findMany({
       where: {
         shop_id: shopId,
         event_type: { in: ['recipe_created', 'recipe_updated'] },
@@ -298,7 +326,7 @@ export class CostingService {
           );
           let uc = asNumber(r.unit_cost ?? r.unitCost, 0);
           if (uc <= 0 && iid) {
-            const inv = await this.prisma.inventoryProjection.findUnique({
+            const inv = await this.db.inventoryProjection.findUnique({
               where: {
                 shop_id_item_id: { shop_id: shopId, item_id: iid },
               },

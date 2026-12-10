@@ -1,0 +1,61 @@
+# Remaining NestJS direct Prisma model-operation candidates (2026-12-08, fourteenth pass)
+Discovery only: direct Prisma references require method-level classification; not every reference is unsafe or tenant-owned.
+Current textual scan: 180 references across 31 non-test TypeScript files.
+
+  1  RestFlow/apps/api/src/common/guards/shop-scope.guard.ts  lines 76
+  3  RestFlow/apps/api/src/core/event-store.service.ts  lines 610, 621, 636
+  7  RestFlow/apps/api/src/core/fefo-stock.service.ts  lines 87, 166, 192, 209, 356, 361, 418
+  2  RestFlow/apps/api/src/core/menu-catalog-backfill.service.ts  lines 41, 187
+  3  RestFlow/apps/api/src/core/sales-projection-backfill.service.ts  lines 50, 52, 88
+  1  RestFlow/apps/api/src/jobs/excel-import.processor.ts  lines 23
+  1  RestFlow/apps/api/src/jobs/expiry-sweep.processor.ts  lines 24
+  2  RestFlow/apps/api/src/jobs/jobs-schedular.service.ts  lines 25, 62
+  1  RestFlow/apps/api/src/modules/auth/strategies/jwt.strategy.ts  lines 39
+  9  RestFlow/apps/api/src/modules/billing/billing.service.ts  lines 140, 380, 392, 408, 410, 415, 425, 431, 437
+ 19  RestFlow/apps/api/src/modules/kitchen/kitchen.service.ts  lines 171, 616, 723, 733, 829, 958, 1083, 1102, 1179, 1190, 1240, 1429, 1516, 1551, 1608, 1615, 1630, 1651, 1750
+  1  RestFlow/apps/api/src/modules/me/me.service.ts  lines 48
+  3  RestFlow/apps/api/src/modules/menu/CATALOG_UPDATE_METHODS.ts  lines 19, 71, 84
+  2  RestFlow/apps/api/src/modules/menu/COMBO_UPDATE_METHODS.ts  lines 12, 45
+  7  RestFlow/apps/api/src/modules/menu/catalog-menu-item.service.ts  lines 22, 81, 90, 120, 166, 213, 225
+  7  RestFlow/apps/api/src/modules/menu/combo.service.ts  lines 22, 112, 129, 134, 147, 172, 207
+  8  RestFlow/apps/api/src/modules/menu/menu-category.service.ts  lines 40, 137, 150, 154, 160, 179, 222, 239
+ 21  RestFlow/apps/api/src/modules/menu/menu.service.ts  lines 258, 339, 348, 353, 417, 455, 479, 480, 481, 482, 502, 530, 713, 1360, 1371, 1450, 1474, 1518, 1556, 1650, 1777
+  9  RestFlow/apps/api/src/modules/menu/sellable-resolution.service.ts  lines 264, 424, 453, 458, 532, 541, 561, 634, 697
+  2  RestFlow/apps/api/src/modules/org/team.service.ts  lines 185, 196
+  4  RestFlow/apps/api/src/modules/payment/payment.service.ts  lines 76, 266, 301, 465
+  5  RestFlow/apps/api/src/modules/pos/pos.service.ts  lines 653, 681, 894, 927, 1025
+  1  RestFlow/apps/api/src/modules/production/pre-prep.service.ts  lines 67
+ 10  RestFlow/apps/api/src/modules/production/production.service.ts  lines 158, 165, 184, 189, 194, 752, 805, 811, 847, 1104
+  2  RestFlow/apps/api/src/modules/received/received.service.ts  lines 192, 206
+ 17  RestFlow/apps/api/src/modules/recipe/recipe.service.ts  lines 96, 161, 180, 241, 294, 425, 534, 541, 659, 670, 710, 738, 744, 793, 1019, 1053, 1069
+  6  RestFlow/apps/api/src/modules/refill/refill.service.ts  lines 113, 275, 297, 479, 497, 575
+  8  RestFlow/apps/api/src/modules/users/users.service.ts  lines 43, 49, 56, 64, 85, 156, 201, 229
+  3  RestFlow/apps/api/src/modules/variance/variance-engine.service.ts  lines 88, 175, 192
+  2  RestFlow/apps/api/src/modules/variance/variance.service.ts  lines 95, 187
+ 13  RestFlow/apps/api/src/modules/waste/waste.service.ts  lines 154, 179, 296, 385, 431, 449, 488, 520, 578, 626, 705, 796, 851
+
+# Remaining Go direct pool references
+Bootstrap/control-plane and pre-tenant provider resolution require restricted roles; EventStore append manually establishes transaction-local settings.
+internal/auth/auth.go:96: s.pool.QueryRow(
+internal/auth/auth.go:171: s.pool.Begin(
+internal/auth/auth.go:257: s.pool.QueryRow(
+internal/auth/auth.go:278: s.pool.QueryRow(
+internal/eventstore/store.go:99: s.pool.Begin(
+internal/payments/service.go:340: s.pool.QueryRow(
+internal/payments/service.go:497: s.pool.QueryRow(
+internal/tenant/resolver.go:64: r.pool.QueryRow(
+internal/tenant/resolver.go:100: r.pool.QueryRow(
+internal/tenant/resolver.go:120: r.pool.QueryRow(
+internal/worker/store.go:30: s.pool.QueryRow(
+internal/worker/store.go:79: s.pool.Begin(
+internal/worker/store.go:122: s.pool.QueryRow(
+internal/worker/store.go:214: s.pool.Exec(
+
+## Classification notes
+- NestJS `me.service.ts`, JWT strategy, shop-scope guard, scheduler/backfill/bootstrap methods, and provider webhook resolution need explicit bootstrap/control-plane design rather than fabricated user scope.
+- Tenant-owned kitchen, menu, POS, production, recipe, refill, users, waste, variance and payment paths remain candidates for migration. Trace and recipe costing are now tenant-transaction scoped.
+- Go auth and tenant resolver paths establish identity/membership before tenant context exists; they require dedicated bootstrap-role design.
+- Go payment checkout/intent lookups occur before the callback can resolve its persisted shop; they require a narrow resolver role/function.
+- Go worker claim/Get/system-failure fallback are control-plane operations. Tenant-facing enqueue/status/requeue mutations now require trusted scope.
+- Go EventStore append manually establishes transaction-local scope; related events, finished-good physical movements, and projections share the append transaction.
+- RLS remains dormant until bootstrap/provider/worker roles and all protected callsites are verified.

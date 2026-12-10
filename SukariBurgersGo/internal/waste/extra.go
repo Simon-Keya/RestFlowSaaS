@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"github.com/restflow/api-go/internal/tenant"
+	"github.com/restflow/api-go/internal/tenantdb"
 	"time"
 
 	"github.com/google/uuid"
@@ -12,7 +13,7 @@ import (
 )
 
 func (s *Service) ExpiredCandidates(ctx context.Context, shopID string) ([]map[string]interface{}, error) {
-	rows, err := s.pool.Query(ctx, `
+	rows, err := tenantdb.Query(ctx, s.pool, `
 		SELECT item_id, available_stock, next_expiry_date, days_to_expiry_min, total_value::text
 		FROM "InventoryProjection"
 		WHERE shop_id = $1 AND (
@@ -82,7 +83,7 @@ func (s *Service) Events(ctx context.Context, shopID string, limit int, from, to
 		f := to.AddDate(0, 0, -365)
 		from = &f
 	}
-	rows, err := s.pool.Query(ctx, `
+	rows, err := tenantdb.Query(ctx, s.pool, `
 		SELECT e.id, e.item_id, e.quantity, e.total_cost::text, e.unit_cost::text,
 		       e.waste_reason, e.waste_photo_url, e.batch_number, e.payload, e.created_at,
 		       u.name, u.email

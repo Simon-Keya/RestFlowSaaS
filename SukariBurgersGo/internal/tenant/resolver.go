@@ -81,6 +81,33 @@ LIMIT 1`
 	return nil, fmt.Errorf("membership resolve failed: %w", err)
 }
 
+// ResolveSystemShop creates a narrowly scoped system-worker context for a
+// durable job whose shop_id was stored in the trusted BackgroundJob column.
+// It verifies the shop and tenant are still active; it does not accept tenant
+// identity from the job payload.
+func (r *Resolver) ResolveSystemShop(ctx context.Context, legacyShopID string) (*Context, error) {
+	if r == nil || r.pool == nil {
+		return nil, errors.New("tenant resolver database pool required")
+	}
+	if legacyShopID == "" {
+		return nil, errors.New("legacy shop id required")
+	}
+	const q = `SELECT t.id, t.status::text, s.id, s.legacy_shop_id
+		FROM shops s JOIN tenants t ON t.id = s.tenant_id
+		WHERE s.legacy_shop_id = $1 AND s.is_active = true
+		AND t.status::text = 'ACTIVE' LIMIT 1`
+	var tc Context
+	err := r.pool.QueryRow(ctx, q, legacyShopID).Scan(&tc.TenantID, &tc.TenantStatus, &tc.ShopID, &tc.LegacyShopID)
+	if err != nil {
+		return nil, fmt.Errorf("resolve active worker shop: %w", err)
+	}
+	tc.UserID = "system:restflow-worker"
+	tc.MembershipID = "system:restflow-worker:" + tc.ShopID
+	tc.Role = "SYSTEM"
+	tc.IsActive = true
+	return &tc, nil
+}
+
 // HierarchyTablesPresent distinguishes an unapplied hierarchy migration from a
 // database inspection failure. Treating an inspection error as "not installed"
 // would silently enable legacy tenant resolution during an outage or permission

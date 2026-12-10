@@ -1,3 +1,4 @@
+import { AsyncLocalStorage } from 'node:async_hooks';
 import { toMoneyNumber } from '../common/utils/money.util';
 // apps/api/src/core/projection-engine.service.ts
 import {
@@ -8,9 +9,7 @@ import {
   forwardRef,
   Optional,
 } from '@nestjs/common';
-import { AsyncLocalStorage } from 'node:async_hooks';
 import { Prisma } from '@prisma/client';
-import { TenantScopeContext } from '../common/database/tenant-scope-context';
 import { PrismaService } from '../../prisma/prisma.service';
 import { normalizeInventoryCategory } from '../common/constants/inventory-categories';
 import { InventoryGateway } from '../modules/inventory/inventory.gateway';
@@ -149,9 +148,11 @@ function computeDaysToExpiry(
 
 @Injectable()
 export class ProjectionEngineService {
-  /** Async-local DB client prevents concurrent projection events from swapping clients. */
-  private readonly dbContext = new AsyncLocalStorage<Prisma.TransactionClient | PrismaService>();
-  private get activeDb(): Prisma.TransactionClient | PrismaService { return this.dbContext.getStore() ?? this.prisma; }
+  /** Per-async-operation Prisma client; avoids cross-request transaction-client races. */
+  private readonly dbContext = new AsyncLocalStorage<PrismaService | Prisma.TransactionClient>();
+  private get activeDb(): PrismaService | Prisma.TransactionClient {
+    return this.dbContext.getStore() ?? this.prisma;
+  }
   private readonly logger = new Logger(ProjectionEngineService.name);
 
   constructor(
@@ -162,13 +163,13 @@ export class ProjectionEngineService {
     private readonly inventoryGateway?: InventoryGateway,
   ) {}
 
-  async updateProjections(event: ProjectionEvent): Promise<void> {
-    const scope = TenantScopeContext.get();
-    const shopId = String(event.shop_id ?? '').trim();
-    if (!scope || !shopId || scope.shopId !== shopId) throw new BadRequestException('Projection event requires matching trusted tenant scope');
-    await this.fefoStock.runInTenantTransaction(scope, async (tenantTx) =>
-      this.dbContext.run(tenantTx, () => this.updateProjectionsInner(event)),
-    );
+  async updateProjections(
+    event: ProjectionEvent,
+    tx?: Prisma.TransactionClient,
+  ): Promise<void> {
+    return this.dbContext.run(tx ?? this.prisma, async () => {
+      await this.updateProjectionsInner(event);
+    });
   }
 
   private async updateProjectionsInner(event: ProjectionEvent): Promise<void> {

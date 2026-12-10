@@ -12,5 +12,5 @@
 --        set_config('app.role', 'OWNER', true);
 -- SELECT count(*) FROM "InventoryProjection"; -- only shop 1
 -- SELECT set_config('app.shop_id', '999', true);
--- SELECT count(*) FROM "InventoryProjection"; -- expect 0 under FORCE RLS
+-- SELECT count(*) FROM "InventoryProjection"; -- expect 0 after RLS is enabled for a non-owner runtime role
 -- ROLLBACK;

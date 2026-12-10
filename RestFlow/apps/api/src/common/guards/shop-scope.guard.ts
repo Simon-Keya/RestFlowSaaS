@@ -11,6 +11,7 @@ import { IS_PUBLIC_KEY } from '../decorators/public.decorator';
 import { pickClientShopId, type ShopScopedUser } from '../utils/shop.util';
 import { PrismaService } from '../../../prisma/prisma.service';
 import type { TenantDatabaseScope } from '../database/tenant-transaction';
+import { TenantScopeContext } from '../database/tenant-scope-context';
 
 const membershipRoleToUserRole: Record<string, string> = {
   OWNER: 'ADMIN',
@@ -132,6 +133,7 @@ export class ShopScopeGuard implements CanActivate {
       membershipId: membership.id,
       role: membership.role,
     };
+    TenantScopeContext.set(request.tenantDatabaseScope);
     // Normalize legacy controllers/DTOs to the already-validated server scope.
     // Explicit client hints were checked above; absent hints inherit this branch.
     if (request.query) {

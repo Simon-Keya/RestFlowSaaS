@@ -1,7 +1,10 @@
 package worker
 
 import (
+	"context"
 	"fmt"
+	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/restflow/api-go/internal/tenant"
 	"strings"
 )
 
@@ -24,10 +27,23 @@ func requireJobShopID(job *Job) (string, error) {
 	}
 	shopID := columnShopID
 	if shopID == "" {
-		shopID = payloadShopID
-	}
-	if shopID == "" {
-		return "", fmt.Errorf("explicit shop_id is required for tenant-scoped job %q", job.Type)
+		return "", fmt.Errorf("durable BackgroundJob.shop_id is required for tenant-scoped job %q", job.Type)
 	}
 	return shopID, nil
+}
+
+// withJobTenantScope resolves the durable job shop against active tenant
+// hierarchy records and attaches a system-only trusted scope. The payload is
+// never allowed to supply tenant or internal shop identity.
+func withJobTenantScope(ctx context.Context, pool *pgxpool.Pool, job *Job) (context.Context, string, error) {
+	shopID, err := requireJobShopID(job)
+	if err != nil {
+		return nil, "", err
+	}
+	resolver := tenant.NewResolver(pool)
+	tc, err := resolver.ResolveSystemShop(ctx, shopID)
+	if err != nil {
+		return nil, "", err
+	}
+	return tenant.WithContext(ctx, tc), shopID, nil
 }

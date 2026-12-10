@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"github.com/restflow/api-go/internal/tenant"
+	"github.com/restflow/api-go/internal/tenantdb"
 	"strings"
 	"time"
 
@@ -89,7 +90,7 @@ func (s *Service) ProductionQueue(ctx context.Context, shopID string) ([]map[str
 }
 
 func (s *Service) ClosingStock(ctx context.Context, shopID string) ([]map[string]interface{}, error) {
-	rows, err := s.pool.Query(ctx, `
+	rows, err := tenantdb.Query(ctx, s.pool, `
 		SELECT p.item_id, COALESCE(i.name, p.item_id), COALESCE(i.unit,'pcs'),
 		       p.available_stock, COALESCE(p.avg_unit_cost,0)::text, COALESCE(p.total_value,0)::text,
 		       p.last_counted_at, p.last_counted_qty
@@ -181,7 +182,7 @@ func (s *Service) SubmitClosingStockLines(ctx context.Context, shopID, actorUser
 	names := map[string]string{}
 	units := map[string]string{}
 	if len(itemIDs) > 0 {
-		rows, qerr := s.pool.Query(ctx, `
+		rows, qerr := tenantdb.Query(ctx, s.pool, `
 			SELECT p.item_id, COALESCE(p.available_stock,0), COALESCE(p.avg_unit_cost,0)::text,
 			       COALESCE(p.total_value,0)::text, COALESCE(i.name, p.item_id), COALESCE(i.unit,'pcs')
 			FROM "InventoryProjection" p
@@ -282,7 +283,7 @@ func (s *Service) SubmitClosingStockLines(ctx context.Context, shopID, actorUser
 }
 
 func (s *Service) Batches(ctx context.Context, shopID, itemID string) ([]map[string]interface{}, error) {
-	rows, err := s.pool.Query(ctx, `
+	rows, err := tenantdb.Query(ctx, s.pool, `
 		SELECT id, event_type, batch_number, expiry_date, quantity, payload, created_at
 		FROM "Event"
 		WHERE shop_id = $1 AND item_id = $2 AND batch_number IS NOT NULL

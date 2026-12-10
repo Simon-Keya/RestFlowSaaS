@@ -4,9 +4,13 @@ import { View, Text, StyleSheet, SafeAreaView, ScrollView } from 'react-native';
 import { useAuthStore } from '../../features/auth/authStore';
 import { colors, spacing, typography } from '../../lib/theme';
 import LogoutButton from '../../components/common/LogoutButton';
+import { Pressable } from 'react-native';
+import { useNavigation } from '@react-navigation/native';
+import type { RootNavigationProp } from '../../navigation/types';
 
 export default function ProfileScreen() {
   const { user } = useAuthStore();
+  const navigation = useNavigation<RootNavigationProp>();
 
   return (
     <SafeAreaView style={styles.container}>
@@ -27,6 +31,10 @@ export default function ProfileScreen() {
         ) : (
           <Text style={styles.noUser}>Not logged in</Text>
         )}
+
+        <Pressable style={styles.offlineButton} onPress={() => navigation.navigate('OfflineSync')}>
+          <Text style={styles.offlineButtonText}>Offline synchronization and conflicts</Text>
+        </Pressable>
 
         <View style={styles.logoutSection}>
           <LogoutButton />
@@ -62,6 +70,15 @@ const styles = StyleSheet.create({
     textAlign: 'center', 
     marginTop: spacing.xl 
   },
+  offlineButton: {
+    backgroundColor: colors.surface,
+    borderRadius: 10,
+    borderWidth: 1,
+    borderColor: colors.border,
+    padding: spacing.md,
+    marginBottom: spacing.xl,
+  },
+  offlineButtonText: { color: colors.primary, fontWeight: '700' },
   logoutSection: { 
     marginTop: 'auto', 
     paddingBottom: spacing.xl 

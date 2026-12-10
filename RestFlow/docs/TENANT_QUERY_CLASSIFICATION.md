@@ -38,3 +38,15 @@
 2. Every request path that touches protected tables runs inside WithTenantTx / withTenantDatabaseScope.
 3. Workers set scope per tenant/shop.
 4. Negative isolation tests pass on a disposable database.
+
+## Thirteenth-pass current adoption status — 2026-12-08
+
+The ninth-pass adoption counts above are historical. Current implementation has expanded:
+
+- Nest request scope is stored in AsyncLocalStorage and consumed by EventStore/idempotency. Approvals, inventory, dashboard, consumption, and costing services now use transaction-local Prisma clients for their shop-facing query sets. Billing tenant operations are scoped; its webhook bootstrap is still privileged and unscoped before tenant resolution.
+- Go business-service statements use tenantdb helpers across 24 files; EventStore and selected worker/provider paths establish transaction-local scope.
+- Current remaining discovery scan: 33 NestJS files with direct Prisma model operations (193 textual callsites), and 18 direct Go pool callsites across five internal files. See `RESTFLOW_DIRECT_DATABASE_ACCESS_REMAINING_INVENTORY.txt` for exact current paths/lines.
+- The remaining direct Go calls are concentrated in authentication, tenant resolver/bootstrap, payment callback resolution, worker queue control plane, and EventStore append internals. These must be isolated under least-privilege resolver/control-plane roles before RLS activation.
+- The Nest list includes both tenant-owned methods still requiring adoption and justified global/bootstrap operations; it is not a count of 33 proven vulnerabilities.
+
+RLS policy definitions remain dormant. Do not enable/force RLS while any protected direct path or bootstrap role is unverified.

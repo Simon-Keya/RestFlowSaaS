@@ -9,6 +9,9 @@ import {
 import { Prisma } from '@prisma/client';
 import { PrismaService } from '../../../prisma/prisma.service';
 import { EventStoreService } from '../../core/event-store.service';
+import { TenantScopeContext } from '../../common/database/tenant-scope-context';
+import { withTenantDatabaseScope, type TenantDatabaseScope } from '../../common/database/tenant-transaction';
+import { ForbiddenException } from '@nestjs/common';
 
 export type ApprovalType =
   | 'receiving'
@@ -70,274 +73,154 @@ export class ApprovalsService {
     private readonly eventStore: EventStoreService,
   ) {}
 
-  async getPending(
-    shopId: string,
-    typeFilter?: string,
-  ): Promise<PendingApproval[]> {
+  private trustedShopScope(shopId: string): TenantDatabaseScope {
     if (!shopId?.trim()) throw new BadRequestException('Active shop context required');
-    // Avoid Prisma JSON path NOT { rejected: true } — drops rows missing the key.
-    const events = await this.prisma.event.findMany({
-      where: {
-        shop_id: shopId,
-        approved_by_id: null,
-        event_type: { in: PENDING_EVENT_TYPES },
-      },
-      select: {
-        id: true,
-        event_type: true,
-        item_id: true,
-        quantity: true,
-        total_cost: true,
-        created_at: true,
-        payload: true,
-        actor: { select: { id: true, name: true, email: true } },
-      },
-      orderBy: { created_at: 'desc' },
-      take: 100,
-    });
-
-    let items = events
-      .filter((e) => !isRejectedPayload(e.payload))
-      .map((e) => this.toPendingApproval(e));
-
-    if (typeFilter) {
-      const t = typeFilter.toLowerCase();
-      items = items.filter((i) => i.type === t);
+    const scope = TenantScopeContext.get();
+    if (!scope || scope.shopId !== shopId) {
+      throw new ForbiddenException('Trusted tenant scope is required for approval operations');
     }
+    return scope;
+  }
 
-    return items;
+  async getPending(shopId: string, typeFilter?: string): Promise<PendingApproval[]> {
+    const scope = this.trustedShopScope(shopId);
+    return withTenantDatabaseScope(this.prisma, scope, async (tx) => {
+      const events = await tx.event.findMany({
+        where: { shop_id: shopId, approved_by_id: null, event_type: { in: PENDING_EVENT_TYPES } },
+        select: {
+          id: true, event_type: true, item_id: true, quantity: true, total_cost: true,
+          created_at: true, payload: true,
+          actor: { select: { id: true, name: true, email: true } },
+        },
+        orderBy: { created_at: 'desc' }, take: 100,
+      });
+      let items = events.filter((event) => !isRejectedPayload(event.payload)).map((event) => this.toPendingApproval(event));
+      if (typeFilter) {
+        const type = typeFilter.toLowerCase();
+        items = items.filter((item) => item.type === type);
+      }
+      return items;
+    });
   }
 
   async getHistory(shopId: string, limit = 50) {
-    if (!shopId?.trim()) throw new BadRequestException('Active shop context required');
-    const events = await this.prisma.event.findMany({
-      where: {
-        shop_id: shopId,
-        event_type: { in: PENDING_EVENT_TYPES },
-        OR: [
-          { approved_by_id: { not: null } },
-          { payload: { path: ['rejected'], equals: true } },
-        ],
-      },
-      select: {
-        id: true,
-        event_type: true,
-        item_id: true,
-        quantity: true,
-        total_cost: true,
-        created_at: true,
-        updated_at: true,
-        approved_by_id: true,
-        payload: true,
-        actor: { select: { name: true, email: true } },
-        approvedBy: { select: { name: true, email: true } },
-      },
-      orderBy: { updated_at: 'desc' },
-      take: Math.min(Math.max(limit, 1), 100),
+    const scope = this.trustedShopScope(shopId);
+    return withTenantDatabaseScope(this.prisma, scope, async (tx) => {
+      const events = await tx.event.findMany({
+        where: {
+          shop_id: shopId,
+          event_type: { in: PENDING_EVENT_TYPES },
+          OR: [
+            { approved_by_id: { not: null } },
+            { payload: { path: ['rejected'], equals: true } },
+          ],
+        },
+        select: {
+          id: true, event_type: true, item_id: true, quantity: true, total_cost: true,
+          created_at: true, updated_at: true, approved_by_id: true, payload: true,
+          actor: { select: { name: true, email: true } },
+          approvedBy: { select: { name: true, email: true } },
+        },
+        orderBy: { updated_at: 'desc' }, take: Math.min(Math.max(limit, 1), 100),
+      });
+      return events.map((event) => this.toApprovalDetail(event));
     });
-
-    return events.map((e) => this.toApprovalDetail(e));
   }
 
   async getById(approvalId: string, shopId: string): Promise<ApprovalDetail> {
-    if (!shopId?.trim()) throw new BadRequestException('Active shop context required');
-    const event = await this.prisma.event.findFirst({
-      where: { id: approvalId, shop_id: shopId },
-      include: {
-        actor: { select: { name: true, email: true } },
-        approvedBy: { select: { name: true, email: true } },
-      },
+    const scope = this.trustedShopScope(shopId);
+    return withTenantDatabaseScope(this.prisma, scope, async (tx) => {
+      const event = await tx.event.findFirst({
+        where: { id: approvalId, shop_id: shopId },
+        include: {
+          actor: { select: { name: true, email: true } },
+          approvedBy: { select: { name: true, email: true } },
+        },
+      });
+      if (!event) throw new NotFoundException(`Approval ${approvalId} not found`);
+      return this.toApprovalDetail(event);
     });
-
-    if (!event) {
-      throw new NotFoundException(`Approval ${approvalId} not found`);
-    }
-
-    return this.toApprovalDetail(event);
   }
 
   async approve(approvalId: string, actorUserId: string, shopId: string, note?: string) {
-    if (!shopId?.trim()) throw new BadRequestException('Active shop context required');
-    const event = await this.prisma.event.findFirst({
-      where: { id: approvalId, shop_id: shopId },
-    });
-
-    if (!event) {
-      throw new NotFoundException(`Approval ${approvalId} not found`);
-    }
-
+    const scope = this.trustedShopScope(shopId);
+    const event = await withTenantDatabaseScope(this.prisma, scope, async (tx) =>
+      tx.event.findFirst({ where: { id: approvalId, shop_id: shopId } }),
+    );
+    if (!event) throw new NotFoundException(`Approval ${approvalId} not found`);
     const payload = (event.payload ?? {}) as Record<string, unknown>;
-    if (payload.rejected === true) {
-      throw new BadRequestException('This request was already rejected');
-    }
-    if (event.approved_by_id) {
-      return {
-        success: true,
-        message: 'Already approved',
-        approvalId,
-      };
-    }
+    if (payload.rejected === true) throw new BadRequestException('This request was already rejected');
+    if (event.approved_by_id) return { success: true, message: 'Already approved', approvalId };
 
     const nextPayload: Prisma.InputJsonValue = {
-      ...payload,
-      approval_status: 'approved',
-      approval_note: note ?? null,
-      approved_at: new Date().toISOString(),
-      approved_by: actorUserId,
+      ...payload, approval_status: 'approved', approval_note: note ?? null,
+      approved_at: new Date().toISOString(), approved_by: actorUserId,
     };
-
-    await this.prisma.event.update({
-      where: { id: approvalId },
-      data: {
-        approved_by_id: actorUserId,
-        payload: nextPayload,
-      },
+    await this.eventStore.appendEvent({
+      event_type: 'approval_granted', actor_user_id: actorUserId,
+      idempotency_key: `approval-granted-${approvalId}`, item_id: event.item_id ?? undefined,
+      payload: { source_event_id: approvalId, source_event_type: event.event_type, note: note ?? null, shop_id: shopId },
+      tenant_scope: scope,
+      source_event_update: { eventId: approvalId, shopId, approvedById: actorUserId, payload: nextPayload as Record<string, unknown> },
     });
-
-    try {
-      await this.eventStore.appendEvent({
-        event_type: 'approval_granted',
-        actor_user_id: actorUserId,
-        idempotency_key: `approval-granted-${approvalId}`,
-        item_id: event.item_id ?? undefined,
-        payload: {
-          source_event_id: approvalId,
-          source_event_type: event.event_type,
-          note: note ?? null,
-          shop_id: event.shop_id,
-        },
-      });
-    } catch {
-      // non-fatal
-    }
-
     this.logger.log(`Approval ${approvalId} approved by ${actorUserId}`);
-
-    return {
-      success: true,
-      message: 'Approved',
-      approvalId,
-    };
+    return { success: true, message: 'Approved', approvalId };
   }
 
   async reject(approvalId: string, actorUserId: string, shopId: string, reason: string) {
-    if (!shopId?.trim()) throw new BadRequestException('Active shop context required');
-    const event = await this.prisma.event.findFirst({
-      where: { id: approvalId, shop_id: shopId },
-    });
-
-    if (!event) {
-      throw new NotFoundException(`Approval ${approvalId} not found`);
-    }
-
+    const scope = this.trustedShopScope(shopId);
+    const event = await withTenantDatabaseScope(this.prisma, scope, async (tx) =>
+      tx.event.findFirst({ where: { id: approvalId, shop_id: shopId } }),
+    );
+    if (!event) throw new NotFoundException(`Approval ${approvalId} not found`);
     if (event.approved_by_id) {
-      const payload = (event.payload ?? {}) as Record<string, unknown>;
-      if (payload.rejected !== true) {
-        throw new BadRequestException('This request was already approved');
-      }
-      return {
-        success: true,
-        message: 'Already rejected',
-        approvalId,
-      };
+      const priorPayload = (event.payload ?? {}) as Record<string, unknown>;
+      if (priorPayload.rejected !== true) throw new BadRequestException('This request was already approved');
+      return { success: true, message: 'Already rejected', approvalId };
     }
 
     const payload = (event.payload ?? {}) as Record<string, unknown>;
     const nextPayload: Prisma.InputJsonValue = {
-      ...payload,
-      rejected: true,
-      approval_status: 'rejected',
-      rejection_reason: reason,
-      rejected_at: new Date().toISOString(),
-      rejected_by: actorUserId,
+      ...payload, rejected: true, approval_status: 'rejected', rejection_reason: reason,
+      rejected_at: new Date().toISOString(), rejected_by: actorUserId,
     };
+    const relatedEvents: Array<{
+      event_type: string; idempotency_key: string; payload: Record<string, unknown>;
+      item_id?: string; quantity?: number; unit_cost?: number; total_cost?: number; batch_number?: string;
+    }> = [];
 
-    await this.prisma.event.update({
-      where: { id: approvalId },
-      data: {
-        approved_by_id: actorUserId,
-        payload: nextPayload,
-      },
-    });
-
-    try {
-      await this.eventStore.appendEvent({
-        event_type: 'approval_rejected',
-        actor_user_id: actorUserId,
-        idempotency_key: `approval-rejected-${approvalId}`,
-        item_id: event.item_id ?? undefined,
+    // A rejected receipt must be voided in the same transaction as the decision.
+    if (['received', 'RECEIVING'].includes(event.event_type)) {
+      const sourcePayload = payload;
+      const quantity = Number(event.quantity ?? sourcePayload.quantity_approved ?? sourcePayload.quantity ?? 0);
+      const unitCost = Number(sourcePayload.unit_cost ?? sourcePayload.unitCost ?? 0);
+      if (!Number.isFinite(quantity) || quantity <= 0) throw new BadRequestException('Rejected receipt has no valid quantity to reverse');
+      relatedEvents.push({
+        event_type: 'receive_voided', idempotency_key: `receive-void-${approvalId}`,
+        item_id: event.item_id ?? (sourcePayload.item_id as string | undefined),
+        quantity, unit_cost: unitCost,
+        total_cost: quantity * unitCost,
+        batch_number: (event as { batch_number?: string }).batch_number ?? (sourcePayload.batch_number as string | undefined),
         payload: {
-          source_event_id: approvalId,
-          source_event_type: event.event_type,
-          reason,
-          shop_id: event.shop_id,
+          shop_id: shopId, source_event_id: approvalId, source_event_type: event.event_type,
+          item_id: event.item_id ?? sourcePayload.item_id, item_name: sourcePayload.item_name,
+          quantity, quantity_approved: sourcePayload.quantity_approved ?? quantity,
+          void_quantity: quantity, unit_cost: unitCost, batch_number: sourcePayload.batch_number,
+          reason, approval_status: 'rejected',
         },
       });
-    } catch {
-      // non-fatal audit
     }
 
-    // Receiving stock is applied on event_type "received" before approval.
-    // Reject must void that stock or inventory keeps the receipt (buns bug).
-    const stockInTypes = new Set(['received', 'RECEIVING']);
-    if (stockInTypes.has(event.event_type)) {
-      const srcPayload = (event.payload ?? {}) as Record<string, unknown>;
-      const qty = Number(
-        event.quantity ??
-          srcPayload.quantity_approved ??
-          srcPayload.quantity ??
-          0,
-      );
-      const unitCost = Number(
-        srcPayload.unit_cost ?? srcPayload.unitCost ?? 0,
-      );
-      const voidShopId = String(event.shop_id || srcPayload.shop_id || '').trim();
-      if (!voidShopId || voidShopId !== shopId) throw new BadRequestException('Source event is missing its shop scope');
-      try {
-        await this.eventStore.appendEvent({
-          event_type: 'receive_voided',
-          actor_user_id: actorUserId,
-          idempotency_key: `receive-void-${approvalId}`,
-          item_id: event.item_id ?? (srcPayload.item_id as string) ?? undefined,
-          quantity: qty,
-          unit_cost: unitCost,
-          total_cost: qty > 0 && unitCost > 0 ? qty * unitCost : Number(event.total_cost ?? 0),
-          batch_number: (event as { batch_number?: string }).batch_number
-            ?? (srcPayload.batch_number as string)
-            ?? undefined,
-          payload: {
-            shop_id: voidShopId,
-            source_event_id: approvalId,
-            source_event_type: event.event_type,
-            item_id: event.item_id ?? srcPayload.item_id,
-            item_name: srcPayload.item_name,
-            quantity: qty,
-            quantity_approved: srcPayload.quantity_approved ?? qty,
-            void_quantity: qty,
-            unit_cost: unitCost,
-            batch_number: srcPayload.batch_number,
-            reason,
-            shop_id: shopId,
-            approval_status: 'rejected',
-          },
-        });
-      } catch (err: unknown) {
-        const message = err instanceof Error ? err.message : String(err);
-        // Idempotent replay is OK; different payload would surface as conflict
-        this.logger.error(
-          `receive_voided failed for approval ${approvalId}: ${message}`,
-        );
-        throw err;
-      }
-    }
-
+    await this.eventStore.appendEvent({
+      event_type: 'approval_rejected', actor_user_id: actorUserId,
+      idempotency_key: `approval-rejected-${approvalId}`, item_id: event.item_id ?? undefined,
+      payload: { source_event_id: approvalId, source_event_type: event.event_type, reason, shop_id: shopId },
+      tenant_scope: scope,
+      source_event_update: { eventId: approvalId, shopId, approvedById: actorUserId, payload: nextPayload as Record<string, unknown> },
+      related_events: relatedEvents,
+    });
     this.logger.log(`Approval ${approvalId} rejected by ${actorUserId}`);
-
-    return {
-      success: true,
-      message: 'Rejected',
-      approvalId,
-    };
+    return { success: true, message: 'Rejected', approvalId };
   }
 
   private toPendingApproval(e: {

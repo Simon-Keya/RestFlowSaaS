@@ -7,6 +7,7 @@ import { getAuthToken } from '../../lib/tokenStorage';
 export type SyncResult = {
   success: number;
   failed: number;
+  needsReview: number;
   remaining: number;
 };
 
@@ -17,15 +18,15 @@ export class SyncService {
    */
   static async syncAll(): Promise<SyncResult> {
     const scope = await QueueManager.getScope();
-    if (!scope) return { success: 0, failed: 0, remaining: 0 };
+    if (!scope) return { success: 0, failed: 0, needsReview: 0, remaining: 0 };
 
     const token = useAuthStore.getState().token || (await getAuthToken());
-    if (!token) return { success: 0, failed: 0, remaining: 0 };
+    if (!token) return { success: 0, failed: 0, needsReview: 0, remaining: 0 };
 
     const queue = await QueueManager.getQueue(scope);
 
     if (queue.length === 0) {
-      return { success: 0, failed: 0, remaining: 0 };
+      return { success: 0, failed: 0, needsReview: 0, remaining: 0 };
     }
 
     let success = 0;
@@ -33,6 +34,8 @@ export class SyncService {
 
     // Process sequentially to avoid overwhelming the server
     for (const action of queue) {
+      // Conflicts remain durable and visible until an operator reviews them.
+      if (action.status === 'needs_review') continue;
       // Stop when the authenticated user or selected shop changes mid-sync.
       if ((await QueueManager.getScope()) !== scope) break;
       const ok = await this.syncOne(action, scope, token);
@@ -40,9 +43,11 @@ export class SyncService {
       else failed += 1;
     }
 
-    const remaining = await QueueManager.getPendingCount(scope);
+    const remainingQueue = await QueueManager.getQueue(scope);
+    const remaining = remainingQueue.length;
+    const needsReview = remainingQueue.filter((item) => item.status === 'needs_review').length;
 
-    return { success, failed, remaining };
+    return { success, failed, needsReview, remaining };
   }
 
   static async syncOne(action: PendingAction, scope?: string, token?: string): Promise<boolean> {
@@ -68,9 +73,11 @@ export class SyncService {
         headers['X-Shop-ID'] = shopId;
       }
 
-      if (action.idempotencyKey) {
-        headers['Idempotency-Key'] = action.idempotencyKey;
+      if (!action.idempotencyKey) {
+        await QueueManager.markNeedsReview(action.id, 'Offline action is missing its persisted idempotency key; manual recovery required', scope);
+        return false;
       }
+      headers['Idempotency-Key'] = action.idempotencyKey;
 
       await apiClient.request({
         url: action.endpoint,
@@ -100,6 +107,15 @@ export class SyncService {
         await QueueManager.removeFromQueue(action.id, scope);
         console.log(`♻️ Server-confirmed idempotent replay: ${action.id}`);
         return true;
+      }
+
+      const status = error?.response?.status;
+      if (status === 409 || status === 400 || status === 403 || status === 404 || status === 422) {
+        // These responses need an operator decision or a refreshed authorization
+        // context. Never discard the operation or blindly replay it.
+        await QueueManager.markNeedsReview(action.id, message, scope);
+        console.warn(`Offline action requires review (${status}): ${action.id}`, message);
+        return false;
       }
 
       await QueueManager.incrementRetry(action.id, message, scope);

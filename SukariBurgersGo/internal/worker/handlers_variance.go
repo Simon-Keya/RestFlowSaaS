@@ -10,7 +10,9 @@ import (
 	"strconv"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/restflow/api-go/internal/tenantdb"
 )
 
 type VarianceConsumptionHandler struct {
@@ -35,7 +37,7 @@ func tolerancePct() float64 {
 }
 
 func (h *VarianceConsumptionHandler) Run(ctx context.Context, job *Job, jobs *Store) error {
-	shopID, err := requireJobShopID(job)
+	ctx, shopID, err := withJobTenantScope(ctx, h.pool, job)
 	if err != nil {
 		return fmt.Errorf("resolve worker tenant scope: %w", err)
 	}
@@ -48,27 +50,29 @@ func (h *VarianceConsumptionHandler) Run(ctx context.Context, job *Job, jobs *St
 	updated := 0
 
 	if scope == "variance" || scope == "both" {
-		rows, err := h.pool.Query(ctx, `
-			SELECT id, batch_id, expected_qty, actual_qty, COALESCE(value_affected,0)
-			FROM "VarianceBatch"
-			WHERE shop_id = $1
-			  AND created_at::date >= $2::date AND created_at::date <= $3::date
-		`, shopID, from, to)
-		if err != nil {
-			return fmt.Errorf("list variance batches: %w", err)
-		}
 		type row struct {
 			id, batchID   string
 			exp, act, val float64
 		}
 		var list []row
-		for rows.Next() {
-			var r row
-			if rows.Scan(&r.id, &r.batchID, &r.exp, &r.act, &r.val) == nil {
+		err := tenantdb.WithTenantTx(ctx, h.pool, pgx.TxOptions{}, func(txctx context.Context, tx pgx.Tx) error {
+			rows, queryErr := tx.Query(txctx, `SELECT id, batch_id, expected_qty, actual_qty, COALESCE(value_affected,0) FROM "VarianceBatch" WHERE shop_id = $1 AND created_at::date >= $2::date AND created_at::date <= $3::date`, shopID, from, to)
+			if queryErr != nil {
+				return queryErr
+			}
+			defer rows.Close()
+			for rows.Next() {
+				var r row
+				if scanErr := rows.Scan(&r.id, &r.batchID, &r.exp, &r.act, &r.val); scanErr != nil {
+					return scanErr
+				}
 				list = append(list, r)
 			}
+			return rows.Err()
+		})
+		if err != nil {
+			return fmt.Errorf("list variance batches: %w", err)
 		}
-		rows.Close()
 
 		for i, r := range list {
 			vq := r.act - r.exp
@@ -77,11 +81,10 @@ func (h *VarianceConsumptionHandler) Run(ctx context.Context, job *Job, jobs *St
 				vp = (vq / r.exp) * 100
 			}
 			isFlagged := math.Abs(vp) > tol
-			_, err := h.pool.Exec(ctx, `
-				UPDATE "VarianceBatch"
-				SET variance_qty = $1, variance_pct = $2, flagged = $3, updated_at = NOW()
-				WHERE id = $4
-			`, vq, vp, isFlagged, r.id)
+			err := tenantdb.WithTenantTx(ctx, h.pool, pgx.TxOptions{}, func(txctx context.Context, tx pgx.Tx) error {
+				_, updateErr := tx.Exec(txctx, `UPDATE "VarianceBatch" SET variance_qty = $1, variance_pct = $2, flagged = $3, updated_at = NOW() WHERE id = $4 AND shop_id = $5`, vq, vp, isFlagged, r.id, shopID)
+				return updateErr
+			})
 			if err != nil {
 				h.log.Warn("variance update", "batch", r.batchID, "error", err)
 				continue
@@ -101,49 +104,51 @@ func (h *VarianceConsumptionHandler) Run(ctx context.Context, job *Job, jobs *St
 	consumptionRows := 0
 	if scope == "consumption" || scope == "both" {
 		// Aggregate stock_deductions from pos_sale payloads in range (true usage, not revenue proxy)
-		rows, err := h.pool.Query(ctx, `
-			SELECT payload::text FROM "Event"
-			WHERE shop_id = $1 AND event_type = 'pos_sale'
-			  AND created_at::date >= $2::date AND created_at::date <= $3::date
-		`, shopID, from, to)
-		if err != nil {
-			return err
-		}
 		usage := map[string]float64{}
-		for rows.Next() {
-			var payloadStr string
-			if rows.Scan(&payloadStr) != nil {
-				continue
+		err := tenantdb.WithTenantTx(ctx, h.pool, pgx.TxOptions{}, func(txctx context.Context, tx pgx.Tx) error {
+			rows, queryErr := tx.Query(txctx, `SELECT payload::text FROM "Event" WHERE shop_id = $1 AND event_type = 'pos_sale' AND created_at::date >= $2::date AND created_at::date <= $3::date`, shopID, from, to)
+			if queryErr != nil {
+				return queryErr
 			}
-			var p map[string]interface{}
-			if json.Unmarshal([]byte(payloadStr), &p) != nil {
-				continue
-			}
-			raw, ok := p["stock_deductions"].([]interface{})
-			if !ok {
-				continue
-			}
-			for _, entry := range raw {
-				m, ok := entry.(map[string]interface{})
+			defer rows.Close()
+			for rows.Next() {
+				var payloadStr string
+				if scanErr := rows.Scan(&payloadStr); scanErr != nil {
+					return scanErr
+				}
+				var p map[string]interface{}
+				if json.Unmarshal([]byte(payloadStr), &p) != nil {
+					continue
+				}
+				raw, ok := p["stock_deductions"].([]interface{})
 				if !ok {
 					continue
 				}
-				id, _ := m["item_id"].(string)
-				if id == "" {
-					id, _ = m["itemId"].(string)
-				}
-				qty := 0.0
-				switch v := m["quantity"].(type) {
-				case float64:
-					qty = v
-				}
-				if id != "" && qty > 0 {
-					usage[id] += qty
-					consumptionRows++
+				for _, entry := range raw {
+					m, ok := entry.(map[string]interface{})
+					if !ok {
+						continue
+					}
+					id, _ := m["item_id"].(string)
+					if id == "" {
+						id, _ = m["itemId"].(string)
+					}
+					qty := 0.0
+					switch v := m["quantity"].(type) {
+					case float64:
+						qty = v
+					}
+					if id != "" && qty > 0 {
+						usage[id] += qty
+						consumptionRows++
+					}
 				}
 			}
+			return rows.Err()
+		})
+		if err != nil {
+			return fmt.Errorf("aggregate consumption: %w", err)
 		}
-		rows.Close()
 
 		// Store summary in job result (v1 — no dedicated ConsumptionProjection table required)
 		_ = jobs.UpdateProgress(ctx, job.ID, map[string]interface{}{

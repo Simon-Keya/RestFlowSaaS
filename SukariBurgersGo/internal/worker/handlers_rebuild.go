@@ -6,9 +6,11 @@ import (
 	"log/slog"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/restflow/api-go/internal/eventstore"
 	"github.com/restflow/api-go/internal/projections"
+	"github.com/restflow/api-go/internal/tenantdb"
 )
 
 // RebuildHandler implements strategy C: idempotent upsert replay (no truncate by default).
@@ -28,7 +30,7 @@ func NewRebuildHandler(pool *pgxpool.Pool, es *eventstore.Store, engine *project
 }
 
 func (h *RebuildHandler) Run(ctx context.Context, job *Job, jobs *Store) error {
-	shopID, err := requireJobShopID(job)
+	ctx, shopID, err := withJobTenantScope(ctx, h.pool, job)
 	if err != nil {
 		return fmt.Errorf("resolve worker tenant scope: %w", err)
 	}
@@ -81,18 +83,12 @@ func (h *RebuildHandler) Run(ctx context.Context, job *Job, jobs *Store) error {
 		}
 
 		for _, ev := range events {
-			tx, err := h.pool.Begin(ctx)
+			err := tenantdb.WithTenantTx(ctx, h.pool, pgx.TxOptions{}, func(txctx context.Context, tx pgx.Tx) error {
+				return h.engine.UpdateProjections(txctx, tx, ev)
+			})
 			if err != nil {
-				return err
-			}
-			if err := h.engine.UpdateProjections(ctx, tx, ev); err != nil {
-				_ = tx.Rollback(ctx)
 				h.log.Error("projection failed", "event_id", ev.ID, "type", ev.EventType, "error", err)
 				// Strategy C: skip bad event, continue stream
-			} else {
-				if err := tx.Commit(ctx); err != nil {
-					return err
-				}
 			}
 			processed++
 			afterTime = &ev.CreatedAt
@@ -121,7 +117,9 @@ func (h *RebuildHandler) Run(ctx context.Context, job *Job, jobs *Store) error {
 }
 
 func (h *RebuildHandler) clearProjections(ctx context.Context, shopID, filter string) error {
-	// Only when confirm_clear=true
+	if shopID == "" || shopID == "*" {
+		return fmt.Errorf("projection rebuild requires explicit shop scope")
+	}
 	tables := []string{}
 	switch filter {
 	case "inventory":
@@ -133,16 +131,12 @@ func (h *RebuildHandler) clearProjections(ctx context.Context, shopID, filter st
 	default:
 		tables = []string{`"InventoryProjection"`, `"SalesProjection"`, `"WasteProjection"`}
 	}
-	for _, tbl := range tables {
-		var err error
-		if shopID == "" || shopID == "*" {
-			_, err = h.pool.Exec(ctx, fmt.Sprintf(`DELETE FROM %s`, tbl))
-		} else {
-			_, err = h.pool.Exec(ctx, fmt.Sprintf(`DELETE FROM %s WHERE shop_id = $1`, tbl), shopID)
+	return tenantdb.WithTenantTx(ctx, h.pool, pgx.TxOptions{}, func(txctx context.Context, tx pgx.Tx) error {
+		for _, tbl := range tables {
+			if _, err := tx.Exec(txctx, fmt.Sprintf(`DELETE FROM %s WHERE shop_id = $1`, tbl), shopID); err != nil {
+				return err
+			}
 		}
-		if err != nil {
-			return err
-		}
-	}
-	return nil
+		return nil
+	})
 }

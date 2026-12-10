@@ -4,11 +4,14 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/restflow/api-go/internal/tenant"
+	"github.com/restflow/api-go/internal/tenantdb"
 )
 
 // Store persists BackgroundJob rows.
@@ -20,40 +23,21 @@ func NewStore(pool *pgxpool.Pool) *Store {
 	return &Store{pool: pool}
 }
 
-// EnsureSchema creates tables if missing (dev / first deploy).
+// EnsureSchema verifies the migration-managed worker tables exist. Runtime
+// worker credentials must not perform DDL; apply db/migrations before startup.
 func (s *Store) EnsureSchema(ctx context.Context) error {
-	_, err := s.pool.Exec(ctx, `
-CREATE TABLE IF NOT EXISTS "BackgroundJob" (
-  id            TEXT PRIMARY KEY,
-  type          TEXT NOT NULL,
-  shop_id       TEXT,
-  payload       JSONB NOT NULL DEFAULT '{}',
-  status        TEXT NOT NULL DEFAULT 'queued',
-  progress      JSONB,
-  result        JSONB,
-  error_message TEXT,
-  created_at    TIMESTAMPTZ NOT NULL DEFAULT NOW(),
-  started_at    TIMESTAMPTZ,
-  finished_at   TIMESTAMPTZ,
-  created_by    TEXT,
-  attempts      INT NOT NULL DEFAULT 0
-);
-CREATE INDEX IF NOT EXISTS idx_background_job_status_created
-  ON "BackgroundJob" (status, created_at ASC);
-CREATE TABLE IF NOT EXISTS "ReconcileMismatch" (
-  id          TEXT PRIMARY KEY,
-  shop_id     TEXT NOT NULL,
-  kind        TEXT NOT NULL,
-  ref_key     TEXT,
-  expected    DOUBLE PRECISION,
-  actual      DOUBLE PRECISION,
-  severity    TEXT NOT NULL DEFAULT 'warning',
-  detail      JSONB,
-  job_id      TEXT,
-  created_at  TIMESTAMPTZ NOT NULL DEFAULT NOW()
-);
-`)
-	return err
+	var backgroundJobs, mismatches bool
+	err := s.pool.QueryRow(ctx, `
+		SELECT to_regclass('"BackgroundJob"') IS NOT NULL,
+		       to_regclass('"ReconcileMismatch"') IS NOT NULL
+	`).Scan(&backgroundJobs, &mismatches)
+	if err != nil {
+		return fmt.Errorf("verify worker schema: %w", err)
+	}
+	if !backgroundJobs || !mismatches {
+		return fmt.Errorf("worker schema is not migrated: BackgroundJob=%t ReconcileMismatch=%t", backgroundJobs, mismatches)
+	}
+	return nil
 }
 
 // Enqueue inserts a queued job.
@@ -65,12 +49,22 @@ func (s *Store) Enqueue(ctx context.Context, jobType string, shopID *string, pay
 	if err != nil {
 		return nil, err
 	}
+	if shopID == nil || strings.TrimSpace(*shopID) == "" {
+		return nil, fmt.Errorf("tenant-scoped background jobs require an explicit shop_id")
+	}
+	tc, err := tenant.Require(ctx)
+	if err != nil || tc.LegacyShopID != strings.TrimSpace(*shopID) {
+		return nil, fmt.Errorf("enqueue requires trusted tenant scope matching the requested shop")
+	}
 	id := uuid.New().String()
 	now := time.Now().UTC()
-	_, err = s.pool.Exec(ctx, `
-		INSERT INTO "BackgroundJob" (id, type, shop_id, payload, status, created_at, created_by)
-		VALUES ($1, $2, $3, $4::jsonb, $5, $6, $7)
-	`, id, jobType, shopID, string(b), StatusQueued, now, createdBy)
+	err = tenantdb.WithTenantTx(ctx, s.pool, pgx.TxOptions{}, func(txctx context.Context, tx pgx.Tx) error {
+		_, execErr := tx.Exec(txctx, `
+			INSERT INTO "BackgroundJob" (id, type, shop_id, payload, status, created_at, created_by)
+			VALUES ($1, $2, $3, $4::jsonb, $5, $6, $7)
+		`, id, jobType, *shopID, string(b), StatusQueued, now, createdBy)
+		return execErr
+	})
 	if err != nil {
 		return nil, fmt.Errorf("enqueue: %w", err)
 	}
@@ -92,7 +86,7 @@ func (s *Store) ClaimNext(ctx context.Context) (*Job, error) {
 		SELECT id, type, shop_id, payload::text, status, progress::text, result::text,
 		       error_message, created_at, started_at, finished_at, created_by, attempts
 		FROM "BackgroundJob"
-		WHERE status = $1
+		WHERE status = $1 AND shop_id IS NOT NULL
 		ORDER BY created_at ASC
 		FOR UPDATE SKIP LOCKED
 		LIMIT 1
@@ -134,50 +128,122 @@ func (s *Store) Get(ctx context.Context, id string) (*Job, error) {
 }
 
 func (s *Store) MarkRunning(ctx context.Context, id string) error {
-	_, err := s.pool.Exec(ctx, `
-		UPDATE "BackgroundJob"
-		SET status = $1, started_at = NOW(), attempts = attempts + 1
-		WHERE id = $2
-	`, StatusRunning, id)
-	return err
+	tc, err := tenant.Require(ctx)
+	if err != nil {
+		return fmt.Errorf("mark job running requires tenant scope: %w", err)
+	}
+	return tenantdb.WithTenantTx(ctx, s.pool, pgx.TxOptions{}, func(txctx context.Context, tx pgx.Tx) error {
+		tag, updateErr := tx.Exec(txctx, `
+			UPDATE "BackgroundJob"
+			SET status = $1, started_at = NOW(), attempts = attempts + 1
+			WHERE id = $2 AND shop_id = $3 AND status IN ($4, $5)
+		`, StatusRunning, id, tc.LegacyShopID, StatusQueued, StatusFailed)
+		if updateErr != nil {
+			return updateErr
+		}
+		if tag.RowsAffected() != 1 {
+			return fmt.Errorf("tenant-scoped queued job not found or not runnable")
+		}
+		return nil
+	})
 }
 
 func (s *Store) UpdateProgress(ctx context.Context, id string, progress map[string]interface{}) error {
+	tc, err := tenant.Require(ctx)
+	if err != nil {
+		return fmt.Errorf("update job progress requires tenant scope: %w", err)
+	}
 	b, _ := json.Marshal(progress)
-	_, err := s.pool.Exec(ctx, `
-		UPDATE "BackgroundJob" SET progress = $1::jsonb WHERE id = $2
-	`, string(b), id)
-	return err
+	return tenantdb.WithTenantTx(ctx, s.pool, pgx.TxOptions{}, func(txctx context.Context, tx pgx.Tx) error {
+		tag, updateErr := tx.Exec(txctx, `UPDATE "BackgroundJob" SET progress = $1::jsonb WHERE id = $2 AND shop_id = $3`, string(b), id, tc.LegacyShopID)
+		if updateErr != nil {
+			return updateErr
+		}
+		if tag.RowsAffected() != 1 {
+			return fmt.Errorf("tenant-scoped job not found")
+		}
+		return nil
+	})
 }
 
 func (s *Store) MarkSucceeded(ctx context.Context, id string, result map[string]interface{}) error {
+	tc, err := tenant.Require(ctx)
+	if err != nil {
+		return fmt.Errorf("complete job requires tenant scope: %w", err)
+	}
 	b, _ := json.Marshal(result)
 	now := time.Now().UTC()
-	_, err := s.pool.Exec(ctx, `
-		UPDATE "BackgroundJob"
-		SET status = $1, result = $2::jsonb, finished_at = $3, error_message = NULL
-		WHERE id = $4
-	`, StatusSucceeded, string(b), now, id)
-	return err
+	return tenantdb.WithTenantTx(ctx, s.pool, pgx.TxOptions{}, func(txctx context.Context, tx pgx.Tx) error {
+		tag, updateErr := tx.Exec(txctx, `UPDATE "BackgroundJob" SET status = $1, result = $2::jsonb, finished_at = $3, error_message = NULL WHERE id = $4 AND shop_id = $5`, StatusSucceeded, string(b), now, id, tc.LegacyShopID)
+		if updateErr != nil {
+			return updateErr
+		}
+		if tag.RowsAffected() != 1 {
+			return fmt.Errorf("tenant-scoped job not found")
+		}
+		return nil
+	})
 }
 
 func (s *Store) MarkFailed(ctx context.Context, id string, errMsg string) error {
+	tc, err := tenant.Require(ctx)
+	if err != nil {
+		return fmt.Errorf("fail job requires tenant scope: %w", err)
+	}
 	now := time.Now().UTC()
-	_, err := s.pool.Exec(ctx, `
-		UPDATE "BackgroundJob"
-		SET status = $1, error_message = $2, finished_at = $3
-		WHERE id = $4
-	`, StatusFailed, errMsg, now, id)
-	return err
+	return tenantdb.WithTenantTx(ctx, s.pool, pgx.TxOptions{}, func(txctx context.Context, tx pgx.Tx) error {
+		tag, updateErr := tx.Exec(txctx, `UPDATE "BackgroundJob" SET status = $1, error_message = $2, finished_at = $3 WHERE id = $4 AND shop_id = $5`, StatusFailed, errMsg, now, id, tc.LegacyShopID)
+		if updateErr != nil {
+			return updateErr
+		}
+		if tag.RowsAffected() != 1 {
+			return fmt.Errorf("tenant-scoped job not found")
+		}
+		return nil
+	})
+}
+
+// MarkFailedSystem is a control-plane fallback used only when a durable job's
+// tenant becomes inactive or its scope cannot be resolved. It is constrained
+// by both the immutable job primary key and shop_id stored in BackgroundJob;
+// no tenant or shop value is accepted from the job payload.
+func (s *Store) MarkFailedSystem(ctx context.Context, id, durableShopID, errMsg string) error {
+	if id == "" || durableShopID == "" {
+		return fmt.Errorf("job id and durable shop scope are required")
+	}
+	tag, err := s.pool.Exec(ctx, `UPDATE "BackgroundJob" SET status = $1, error_message = $2, finished_at = NOW() WHERE id = $3 AND shop_id = $4 AND status = $5`, StatusFailed, errMsg, id, durableShopID, StatusRunning)
+	if err != nil {
+		return err
+	}
+	if tag.RowsAffected() != 1 {
+		return fmt.Errorf("durable tenant job not found or not running")
+	}
+	return nil
 }
 
 func (s *Store) Requeue(ctx context.Context, id string) error {
-	_, err := s.pool.Exec(ctx, `
-		UPDATE "BackgroundJob"
-		SET status = $1, started_at = NULL, finished_at = NULL, error_message = NULL
-		WHERE id = $2
-	`, StatusQueued, id)
-	return err
+	job, err := s.Get(ctx, id) // Narrow control-plane lookup by immutable job ID.
+	if err != nil {
+		return err
+	}
+	scopedCtx, shopID, err := withJobTenantScope(ctx, s.pool, job)
+	if err != nil {
+		return fmt.Errorf("cannot requeue job without resolving its durable tenant: %w", err)
+	}
+	return tenantdb.WithTenantTx(scopedCtx, s.pool, pgx.TxOptions{}, func(txctx context.Context, tx pgx.Tx) error {
+		tag, updateErr := tx.Exec(txctx, `
+			UPDATE "BackgroundJob"
+			SET status = $1, started_at = NULL, finished_at = NULL, error_message = NULL
+			WHERE id = $2 AND shop_id = $3 AND status IN ($4, $5)
+		`, StatusQueued, id, shopID, StatusFailed, StatusSucceeded)
+		if updateErr != nil {
+			return updateErr
+		}
+		if tag.RowsAffected() != 1 {
+			return fmt.Errorf("tenant-scoped job not found or not requeueable")
+		}
+		return nil
+	})
 }
 
 type scannable interface {

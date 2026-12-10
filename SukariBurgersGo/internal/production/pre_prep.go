@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"github.com/restflow/api-go/internal/tenant"
+	"github.com/restflow/api-go/internal/tenantdb"
 	"math"
 	"strings"
 	"time"
@@ -63,7 +64,7 @@ func (s *Service) PrePrep(ctx context.Context, in PrePrepInput) (map[string]inte
 
 	var onHand float64
 	var avgStr, tvStr *string
-	err := s.pool.QueryRow(ctx, `
+	err := tenantdb.QueryRow(ctx, s.pool, `
 		SELECT COALESCE(available_stock,0), avg_unit_cost::text, total_value::text
 		FROM "InventoryProjection" WHERE shop_id=$1 AND item_id=$2`, shopID, rawID).
 		Scan(&onHand, &avgStr, &tvStr)

@@ -27,7 +27,7 @@ export class JobsSchedulerService implements OnModuleInit {
         is_active: true,
         tenant: { is: { status: 'ACTIVE' } },
       },
-      select: { id: true, legacy_shop_id: true, tenant_id: true },
+      select: { legacy_shop_id: true },
       orderBy: { legacy_shop_id: 'asc' },
     });
 
@@ -42,7 +42,7 @@ export class JobsSchedulerService implements OnModuleInit {
     for (const shop of shops) {
       await this.expiryQueue.add(
         'sweep',
-        { shopId: shop.legacy_shop_id, tenantId: shop.tenant_id, internalShopId: shop.id, triggeredAt: triggeredAt.toISOString() },
+        { shopId: shop.legacy_shop_id, triggeredAt: triggeredAt.toISOString() },
         {
           jobId: `expiry-sweep:${shop.legacy_shop_id}:${dayKey}`,
           removeOnComplete: true,

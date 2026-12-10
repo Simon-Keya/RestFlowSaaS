@@ -4,6 +4,8 @@ import { EventStoreService } from '../../core/event-store.service';
 import { PrismaService } from '../../../prisma/prisma.service';
 import { NotificationsGateway } from './notifications.gateway';
 import { CreateNotificationDto } from './dto/create-notification.dto';
+import { TenantScopeContext } from '../../common/database/tenant-scope-context';
+import { withTenantDatabaseScope } from '../../common/database/tenant-transaction';
 
 @Injectable()
 export class NotificationsService {
@@ -18,15 +20,18 @@ export class NotificationsService {
   async createNotification(dto: CreateNotificationDto, actorUserId: string, shopId: string) {
     shopId = shopId?.trim();
     if (!shopId) throw new BadRequestException('Active shop context required');
-    const recipientMembership = await this.prisma.membership.findFirst({
+    const scope = TenantScopeContext.get();
+    if (!scope || scope.shopId !== shopId) throw new BadRequestException('Trusted tenant scope is required for notifications');
+    const recipientMembership = await withTenantDatabaseScope(this.prisma, scope, (tx) => tx.membership.findFirst({
       where: {
         user_id: dto.user_id,
+        tenant_id: scope.tenantId,
         is_active: true,
         tenant: { is: { status: 'ACTIVE' } },
         shops: { some: { shop: { is: { legacy_shop_id: shopId, is_active: true } } } },
       },
       select: { id: true },
-    });
+    }));
     if (!recipientMembership) throw new BadRequestException('Notification recipient is not an active member of this branch');
     const notificationId = `NOTIF-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
 

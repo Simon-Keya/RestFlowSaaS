@@ -71,7 +71,13 @@ func (r *Runner) Loop(ctx context.Context) {
 		cancel()
 		if err != nil {
 			r.log.Error("job failed", "job_id", job.ID, "error", err)
-			_ = r.jobs.MarkFailed(ctx, job.ID, err.Error())
+			if scopedCtx, _, scopeErr := withJobTenantScope(ctx, r.jobs.pool, job); scopeErr == nil {
+				_ = r.jobs.MarkFailed(scopedCtx, job.ID, err.Error())
+			} else if job.ShopID != nil {
+				if markErr := r.jobs.MarkFailedSystem(ctx, job.ID, *job.ShopID, "tenant scope resolution failed: "+scopeErr.Error()); markErr != nil {
+					r.log.Error("could not mark unresolved tenant job failed", "job_id", job.ID, "error", markErr)
+				}
+			}
 		} else {
 			r.log.Info("job finished", "job_id", job.ID, "type", job.Type)
 		}
@@ -84,15 +90,17 @@ func (r *Runner) RunOne(ctx context.Context, jobID string) error {
 		return err
 	}
 	if job.Status != StatusQueued && job.Status != StatusFailed {
-		// allow re-run of failed; for queued claim is better
+		return fmt.Errorf("job %s is not runnable from status %s", job.ID, job.Status)
 	}
-	if job.Status == StatusQueued || job.Status == StatusFailed {
-		if err := r.jobs.MarkRunning(ctx, job.ID); err != nil {
-			return err
-		}
-		job.Status = StatusRunning
+	scopedCtx, _, scopeErr := withJobTenantScope(ctx, r.jobs.pool, job)
+	if scopeErr != nil {
+		return fmt.Errorf("resolve job tenant scope: %w", scopeErr)
 	}
-	return r.execute(ctx, job)
+	if err := r.jobs.MarkRunning(scopedCtx, job.ID); err != nil {
+		return err
+	}
+	job.Status = StatusRunning
+	return r.execute(scopedCtx, job)
 }
 
 func (r *Runner) execute(ctx context.Context, job *Job) error {

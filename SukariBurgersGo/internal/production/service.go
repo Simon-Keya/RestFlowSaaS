@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"github.com/restflow/api-go/internal/tenant"
+	"github.com/restflow/api-go/internal/tenantdb"
 	"time"
 
 	"github.com/google/uuid"
@@ -148,7 +149,7 @@ func (s *Service) Finish(ctx context.Context, in FinishInput) (map[string]interf
 			continue
 		}
 		var avgStr string
-		_ = s.pool.QueryRow(ctx, `
+		_ = tenantdb.QueryRow(ctx, s.pool, `
 			SELECT COALESCE(avg_unit_cost,0)::text FROM "InventoryProjection"
 			WHERE shop_id=$1 AND item_id=$2`, in.ShopID, in.Inputs[i].ItemID).Scan(&avgStr)
 		if m, e := money.New(avgStr); e == nil && m.Float64() > 0 {
@@ -431,7 +432,7 @@ func (s *Service) History(ctx context.Context, shopID string, limit int) (map[st
 	if limit <= 0 {
 		limit = 50
 	}
-	rows, err := s.pool.Query(ctx, `
+	rows, err := tenantdb.Query(ctx, s.pool, `
 		SELECT id, event_type, item_id, quantity, COALESCE(payload::text,'{}'), created_at
 		FROM "Event"
 		WHERE shop_id = $1
@@ -578,7 +579,7 @@ func (s *Service) resolveLines(ctx context.Context, in FinishInput) FinishInput 
 		}
 		var payload []byte
 		var itemID *string
-		_ = s.pool.QueryRow(ctx, `
+		_ = tenantdb.QueryRow(ctx, s.pool, `
 			SELECT payload, item_id FROM "Event"
 			WHERE shop_id = $1 AND event_type = 'production_started'
 			  AND (payload->>'production_id' = $2 OR payload->>'productionId' = $2)
@@ -638,7 +639,7 @@ func (s *Service) resolveLines(ctx context.Context, in FinishInput) FinishInput 
 	// Load recipe by id, recipe_code, or item_id
 	var recID, recItemID, recName, recUnit string
 	var standardYield float64
-	err := s.pool.QueryRow(ctx, `
+	err := tenantdb.QueryRow(ctx, s.pool, `
 		SELECT id, item_id, item_name, COALESCE(unit,'pcs'), standard_yield
 		FROM "Recipe"
 		WHERE shop_id = $1 AND (id = $2 OR recipe_code = $2 OR item_id = $2)
@@ -664,7 +665,7 @@ func (s *Service) resolveLines(ctx context.Context, in FinishInput) FinishInput 
 	scale := primaryActual / standardYield
 
 	if !clientInputs {
-		rows, err := s.pool.Query(ctx, `
+		rows, err := tenantdb.Query(ctx, s.pool, `
 			SELECT raw_item_id, COALESCE(raw_item_name,''), quantity_per_unit, COALESCE(unit,'pcs'), COALESCE(unit_cost,0)
 			FROM "RecipeIngredient" WHERE recipe_id = $1`, recID)
 		if err == nil {
@@ -691,7 +692,7 @@ func (s *Service) resolveLines(ctx context.Context, in FinishInput) FinishInput 
 
 	if !clientOutputs {
 		// Try RecipeOutput table
-		rows, err := s.pool.Query(ctx, `
+		rows, err := tenantdb.Query(ctx, s.pool, `
 			SELECT item_id, COALESCE(item_name,''), COALESCE(standard_quantity,0), COALESCE(unit,'pcs'),
 			       COALESCE(unit_weight,0), COALESCE(weight_unit,'g'), COALESCE(is_active,true)
 			FROM "RecipeOutput" WHERE recipe_id = $1`, recID)
@@ -756,7 +757,7 @@ func (s *Service) ensureItem(ctx context.Context, itemID, name, unit string) err
 		return nil
 	}
 	var exists string
-	err := s.pool.QueryRow(ctx, `SELECT item_id FROM "Item" WHERE item_id = $1`, itemID).Scan(&exists)
+	err := tenantdb.QueryRow(ctx, s.pool, `SELECT item_id FROM "Item" WHERE item_id = $1`, itemID).Scan(&exists)
 	if err == nil {
 		return nil
 	}
@@ -766,7 +767,7 @@ func (s *Service) ensureItem(ctx context.Context, itemID, name, unit string) err
 	if unit == "" {
 		unit = "pcs"
 	}
-	_, err = s.pool.Exec(ctx, `
+	_, err = tenantdb.Exec(ctx, s.pool, `
 		INSERT INTO "Item" (id, item_id, name, unit, category, min_stock, reorder_point, created_at, updated_at)
 		VALUES ($1, $2, $3, $4, 'Finished Goods', 0, 0, $5, $5)
 		ON CONFLICT (item_id) DO NOTHING`,

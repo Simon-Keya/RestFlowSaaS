@@ -3,6 +3,7 @@ package recipe
 import (
 	"context"
 	"fmt"
+	"github.com/restflow/api-go/internal/tenantdb"
 	"strings"
 	"time"
 
@@ -59,7 +60,7 @@ func (s *Service) List(ctx context.Context, shopID string, activeOnly bool) ([]R
 		q += ` AND is_active = true`
 	}
 	q += ` ORDER BY item_name`
-	rows, err := s.pool.Query(ctx, q, shopID)
+	rows, err := tenantdb.Query(ctx, s.pool, q, shopID)
 	if err != nil {
 		return nil, err
 	}
@@ -88,14 +89,14 @@ func (s *Service) Get(ctx context.Context, shopID, id string) (*Recipe, []Ingred
 		recipe_type::text, yield_quantity, COALESCE(yield_unit,''), yield_basis::text, is_active
 		FROM "Recipe" WHERE shop_id = $1 AND (id = $2 OR recipe_code = $2)`
 	var r Recipe
-	err := s.pool.QueryRow(ctx, q, shopID, id).Scan(&r.ID, &r.ShopID, &r.RecipeCode, &r.ItemID, &r.ItemName, &r.StandardYield, &r.Unit,
+	err := tenantdb.QueryRow(ctx, s.pool, q, shopID, id).Scan(&r.ID, &r.ShopID, &r.RecipeCode, &r.ItemID, &r.ItemName, &r.StandardYield, &r.Unit,
 		&r.Notes, &r.Category, &r.RecipeType, &r.YieldQuantity, &r.YieldUnit, &r.YieldBasis, &r.IsActive)
 	if err != nil {
 		return nil, nil, apperrors.NotFound("Recipe not found")
 	}
 	const iq = `SELECT id, recipe_id, raw_item_id, raw_item_name, quantity_per_unit, unit, unit_cost
 		FROM "RecipeIngredient" WHERE recipe_id = $1`
-	rows, err := s.pool.Query(ctx, iq, r.ID)
+	rows, err := tenantdb.Query(ctx, s.pool, iq, r.ID)
 	if err != nil {
 		return &r, nil, err
 	}
@@ -155,7 +156,7 @@ func (s *Service) Create(ctx context.Context, shopID string, in CreateInput) (*R
 		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10::"RecipeType",$11::"YieldBasis",true,$12,$12)
 		RETURNING id, shop_id, recipe_code, item_id, item_name, standard_yield, unit, COALESCE(notes,''), COALESCE(category,''), recipe_type::text, yield_quantity, COALESCE(yield_unit,''), yield_basis::text, is_active`
 	var r Recipe
-	err := s.pool.QueryRow(ctx, q, id, shopID, in.RecipeCode, in.ItemID, in.ItemName, in.StandardYield, in.Unit, in.Notes, in.Category, in.RecipeType, in.YieldBasis, now).
+	err := tenantdb.QueryRow(ctx, s.pool, q, id, shopID, in.RecipeCode, in.ItemID, in.ItemName, in.StandardYield, in.Unit, in.Notes, in.Category, in.RecipeType, in.YieldBasis, now).
 		Scan(&r.ID, &r.ShopID, &r.RecipeCode, &r.ItemID, &r.ItemName, &r.StandardYield, &r.Unit, &r.Notes, &r.Category, &r.RecipeType, &r.YieldQuantity, &r.YieldUnit, &r.YieldBasis, &r.IsActive)
 	if err != nil {
 		return nil, fmt.Errorf("create recipe: %w", err)
@@ -172,7 +173,7 @@ func (s *Service) AddIngredient(ctx context.Context, shopID, recipeID, rawItemID
 		return nil, apperrors.BadRequest("quantity_per_unit must be positive")
 	}
 	var scopedRecipeID string
-	if err := s.pool.QueryRow(ctx, `SELECT id FROM "Recipe" WHERE shop_id = $1 AND (id = $2 OR recipe_code = $2)`, shopID, recipeID).Scan(&scopedRecipeID); err != nil {
+	if err := tenantdb.QueryRow(ctx, s.pool, `SELECT id FROM "Recipe" WHERE shop_id = $1 AND (id = $2 OR recipe_code = $2)`, shopID, recipeID).Scan(&scopedRecipeID); err != nil {
 		return nil, apperrors.NotFound("Recipe not found")
 	}
 	id := uuid.New().String()
@@ -183,7 +184,7 @@ func (s *Service) AddIngredient(ctx context.Context, shopID, recipeID, rawItemID
 		RETURNING id, recipe_id, raw_item_id, raw_item_name, quantity_per_unit, unit, unit_cost`
 	var i Ingredient
 	var ucOut *string
-	err := s.pool.QueryRow(ctx, q, id, scopedRecipeID, rawItemID, rawItemName, qty, unit, uc).
+	err := tenantdb.QueryRow(ctx, s.pool, q, id, scopedRecipeID, rawItemID, rawItemName, qty, unit, uc).
 		Scan(&i.ID, &i.RecipeID, &i.RawItemID, &i.RawItemName, &i.QuantityPerUnit, &i.Unit, &ucOut)
 	if err != nil {
 		return nil, fmt.Errorf("add ingredient: %w", err)
@@ -212,7 +213,7 @@ func (s *Service) Cost(ctx context.Context, shopID, recipeID string, batches flo
 			// fallback inventory average
 			const q = `SELECT CASE WHEN available_stock > 0 THEN total_value / available_stock ELSE 0 END
 				FROM "InventoryProjection" WHERE shop_id = $1 AND item_id = $2 LIMIT 1`
-			_ = s.pool.QueryRow(ctx, q, shopID, i.RawItemID).Scan(&uc)
+			_ = tenantdb.QueryRow(ctx, s.pool, q, shopID, i.RawItemID).Scan(&uc)
 		}
 		total += i.QuantityPerUnit * batches * uc
 	}
@@ -224,7 +225,7 @@ func (s *Service) ListCategories(ctx context.Context, shopID string) ([]map[stri
 	if shopID == "" {
 		return nil, apperrors.BadRequest("shopId is required")
 	}
-	rows, err := s.pool.Query(ctx, `
+	rows, err := tenantdb.Query(ctx, s.pool, `
 		SELECT DISTINCT COALESCE(category, 'uncategorized') AS category
 		FROM "Recipe" WHERE shop_id = $1
 		ORDER BY 1`, shopID)
@@ -251,7 +252,7 @@ func (s *Service) GetByItemID(ctx context.Context, shopID, itemID string) (map[s
 		return nil, apperrors.BadRequest("shopId is required")
 	}
 	var id, code, actualItemID, name string
-	err := s.pool.QueryRow(ctx, `
+	err := tenantdb.QueryRow(ctx, s.pool, `
 		SELECT id, COALESCE(recipe_code,''), item_id, COALESCE(item_name, '')
 		FROM "Recipe" WHERE shop_id = $1 AND (item_id = $2 OR recipe_code = $2)
 		ORDER BY created_at DESC LIMIT 1`, shopID, itemID).Scan(&id, &code, &actualItemID, &name)
@@ -268,10 +269,10 @@ func (s *Service) Availability(ctx context.Context, shopID, recipeID string) (ma
 		return nil, apperrors.BadRequest("shopId is required")
 	}
 	var recipeExists bool
-	if err := s.pool.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM "Recipe" WHERE (id = $1 OR recipe_code = $1) AND shop_id = $2)`, recipeID, shopID).Scan(&recipeExists); err != nil || !recipeExists {
+	if err := tenantdb.QueryRow(ctx, s.pool, `SELECT EXISTS(SELECT 1 FROM "Recipe" WHERE (id = $1 OR recipe_code = $1) AND shop_id = $2)`, recipeID, shopID).Scan(&recipeExists); err != nil || !recipeExists {
 		return nil, apperrors.NotFound("Recipe not found")
 	}
-	rows, err := s.pool.Query(ctx, `
+	rows, err := tenantdb.Query(ctx, s.pool, `
 		SELECT ri.raw_item_id, ri.quantity_per_unit,
 		       COALESCE(ip.available_stock, 0)
 		FROM "RecipeIngredient" ri
@@ -317,7 +318,7 @@ func (s *Service) Update(ctx context.Context, shopID, id string, body map[string
 	if shopID == "" {
 		return nil, apperrors.BadRequest("shopId is required")
 	}
-	tag, err := s.pool.Exec(ctx, `
+	tag, err := tenantdb.Exec(ctx, s.pool, `
 		UPDATE "Recipe" SET
 			item_name = COALESCE(NULLIF($3,''), item_name),
 			notes = COALESCE(NULLIF($4,''), notes),
@@ -346,11 +347,11 @@ func (s *Service) AddOutput(ctx context.Context, shopID, recipeID, itemID, itemN
 		return nil, apperrors.BadRequest("shopId is required")
 	}
 	var scopedRecipeID string
-	if err := s.pool.QueryRow(ctx, `SELECT id FROM "Recipe" WHERE shop_id = $1 AND (id = $2 OR recipe_code = $2)`, shopID, recipeID).Scan(&scopedRecipeID); err != nil {
+	if err := tenantdb.QueryRow(ctx, s.pool, `SELECT id FROM "Recipe" WHERE shop_id = $1 AND (id = $2 OR recipe_code = $2)`, shopID, recipeID).Scan(&scopedRecipeID); err != nil {
 		return nil, apperrors.NotFound("Recipe not found")
 	}
 	id := uuid.New().String()
-	_, err := s.pool.Exec(ctx, `
+	_, err := tenantdb.Exec(ctx, s.pool, `
 		INSERT INTO "RecipeOutput" (id, recipe_id, item_id, item_name, standard_quantity, unit, is_default, is_active, created_at, updated_at)
 		VALUES ($1,$2,$3,$4,$5,$6,false,true,NOW(),NOW())
 		ON CONFLICT DO NOTHING`, id, scopedRecipeID, itemID, itemName, qty, unit)

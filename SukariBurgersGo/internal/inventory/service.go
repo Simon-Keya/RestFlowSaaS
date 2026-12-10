@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"github.com/restflow/api-go/internal/tenant"
+	"github.com/restflow/api-go/internal/tenantdb"
 	"math"
 	"strings"
 	"time"
@@ -193,7 +194,7 @@ func (s *Service) fetchAll(ctx context.Context, shopID, search, category string,
 		LIMIT 2000
 	`, strings.Join(where, " AND "))
 
-	rows, err := s.pool.Query(ctx, q, args...)
+	rows, err := tenantdb.Query(ctx, s.pool, q, args...)
 	if err != nil {
 		return nil, err
 	}

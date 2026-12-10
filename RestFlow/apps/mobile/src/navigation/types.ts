@@ -40,6 +40,7 @@ export type RootStackParamList = {
 
   NotificationSettings: undefined;
   Profile: undefined;
+  OfflineSync: undefined;
 
   ClosingStock: undefined;
 };

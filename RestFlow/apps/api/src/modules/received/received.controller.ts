@@ -16,6 +16,8 @@ import {
 } from '@nestjs/swagger';
 import { CurrentUser } from '../../common/decorators/current-user.decorator';
 import { CurrentShop } from '../../common/decorators/current-shop.decorator';
+import { TenantDbScope } from '../../common/database/tenant-scope.decorator';
+import type { TenantDatabaseScope } from '../../common/database/tenant-transaction';
 import { Roles } from '../../common/decorators/roles.decorator';
 import { RolesGuard } from '../../common/guards/roles.guard';
 import { ZodValidationPipe } from '../../common/pipes/zod-validation.pipe';
@@ -93,7 +95,8 @@ export class ReceivedController {
     @CurrentShop() scopedShop: string,
     @Body(new ZodValidationPipe(ReceiveGoodsSchema)) dto: ReceiveGoodsDto,
     @CurrentUser() user: AuthenticatedUser,
+    @TenantDbScope() tenantScope: TenantDatabaseScope,
   ) {
-    return this.receivedService.receiveGoods(dto, user.id, scopedShop);
+    return this.receivedService.receiveGoods(dto, user.id, scopedShop, tenantScope);
   }
 }

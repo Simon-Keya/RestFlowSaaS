@@ -14,6 +14,7 @@ interface OfflineState {
   ) => Promise<PendingAction>;
   syncNow: () => Promise<SyncResult>;
   clearQueue: () => Promise<void>;
+  retryNeedsReview: (id: string) => Promise<boolean>;
   getPendingCount: () => number;
 }
 
@@ -38,7 +39,7 @@ export const useOfflineStore = create<OfflineState>((set, get) => ({
 
   syncNow: async () => {
     if (get().isSyncing) {
-      return get().lastSyncResult || { success: 0, failed: 0, remaining: 0 };
+      return get().lastSyncResult || { success: 0, failed: 0, needsReview: 0, remaining: 0 };
     }
 
     set({ isSyncing: true });
@@ -51,7 +52,7 @@ export const useOfflineStore = create<OfflineState>((set, get) => ({
       return result;
     } catch {
       set({ isSyncing: false });
-      return { success: 0, failed: 0, remaining: get().queue.length };
+      return { success: 0, failed: 0, needsReview: get().queue.filter((item) => item.status === 'needs_review').length, remaining: get().queue.length };
     }
   },
 
@@ -59,6 +60,15 @@ export const useOfflineStore = create<OfflineState>((set, get) => ({
     const scope = await QueueManager.getScope();
     await QueueManager.clearQueue(scope || undefined);
     set({ queue: [], lastSyncResult: null });
+  },
+
+  retryNeedsReview: async (id) => {
+    const scope = await QueueManager.getScope();
+    if (!scope) return false;
+    const retried = await QueueManager.retryNeedsReview(id, scope);
+    const queue = await QueueManager.getQueue(scope);
+    set({ queue });
+    return retried;
   },
 
   getPendingCount: () => get().queue.length,

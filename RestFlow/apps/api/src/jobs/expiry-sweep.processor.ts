@@ -18,15 +18,25 @@ export class ExpirySweepProcessor {
   constructor(private readonly prisma: PrismaService) {}
 
   @Process('sweep')
-  async handleExpirySweep(job: Job<{ shopId?: string; tenantId?: string; internalShopId?: string }>) {
+  async handleExpirySweep(job: Job<{ shopId?: string }>) {
     const shopId = job.data?.shopId?.trim();
-    const tenantId = job.data?.tenantId?.trim();
-    const internalShopId = job.data?.internalShopId?.trim();
-    if (!shopId || !tenantId || !internalShopId) throw new Error('shopId, tenantId and internalShopId are required for an expiry sweep');
-    const scope = { userId: 'system:expiry-sweep', tenantId, shopId, internalShopId, membershipId: 'system:expiry-sweep', role: 'SYSTEM_WORKER' };
+    if (!shopId) throw new Error('shopId is required for an expiry sweep');
+    const authorizedShop = await this.prisma.shop.findUnique({
+      where: { legacy_shop_id: shopId },
+      select: { id: true, tenant_id: true, is_active: true, tenant: { select: { status: true } } },
+    });
+    if (!authorizedShop?.is_active || authorizedShop.tenant.status !== 'ACTIVE') {
+      throw new Error('Expiry sweep requires an active shop in an active tenant');
+    }
+    const scope = {
+      userId: 'system:expiry-sweep',
+      tenantId: authorizedShop.tenant_id,
+      shopId,
+      internalShopId: authorizedShop.id,
+      membershipId: `system:expiry-sweep:${authorizedShop.id}`,
+      role: 'SYSTEM',
+    };
     return withTenantDatabaseScope(this.prisma, scope, async (tx) => {
-    const shop = await tx.shop.findFirst({ where: { id: internalShopId, legacy_shop_id: shopId, tenant_id: tenantId, is_active: true, tenant: { is: { status: 'ACTIVE' } } }, select: { id: true } });
-    if (!shop) throw new Error('Expiry sweep scope no longer matches an active tenant branch');
     const todayStart = this.shopLocalDayStart(new Date());
     const inSevenDays = new Date(todayStart.getTime() + 8 * 86400000);
     const batches = await tx.inventoryBatch.findMany({

@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"github.com/restflow/api-go/internal/tenant"
+	"github.com/restflow/api-go/internal/tenantdb"
 	"strconv"
 	"strings"
 	"time"
@@ -245,7 +246,7 @@ func (s *ResolutionService) ListMenus(ctx context.Context, shopID string) ([]map
 		}
 		var err error
 		if shopFilter {
-			r, e := s.pool.Query(ctx, `
+			r, e := tenantdb.Query(ctx, s.pool, `
 				SELECT event_type, payload, created_at FROM "Event"
 				WHERE shop_id = $1
 				  AND event_type IN (
@@ -257,7 +258,7 @@ func (s *ResolutionService) ListMenus(ctx context.Context, shopID string) ([]map
 			err = e
 			rows = r
 		} else {
-			r, e := s.pool.Query(ctx, `
+			r, e := tenantdb.Query(ctx, s.pool, `
 				SELECT event_type, payload, created_at FROM "Event"
 				WHERE event_type IN (
 				    'menu_created','menu_item_added','menu_item_created','menu_adjusted','menu_updated','MENU_CREATED',
@@ -352,7 +353,7 @@ func (s *ResolutionService) ListMenus(ctx context.Context, shopID string) ([]map
 	// stock map
 	stock := map[string]float64{}
 	stockUnits := map[string]string{}
-	srows, _ := s.pool.Query(ctx, `SELECT p.item_id, COALESCE(p.available_stock,0), COALESCE(i.unit,'') FROM "InventoryProjection" p LEFT JOIN "Item" i ON i.item_id = p.item_id WHERE p.shop_id=$1`, shopID)
+	srows, _ := tenantdb.Query(ctx, s.pool, `SELECT p.item_id, COALESCE(p.available_stock,0), COALESCE(i.unit,'') FROM "InventoryProjection" p LEFT JOIN "Item" i ON i.item_id = p.item_id WHERE p.shop_id=$1`, shopID)
 	if srows != nil {
 		for srows.Next() {
 			var id, unit string

@@ -19,8 +19,10 @@ import {
   verifyOptionalHmac,
 } from './mpesa-callback.security';
 import { toMoneyNumber } from '../../common/utils/money.util';
+import { withTenantDatabaseScope, type TenantDatabaseScope } from '../../common/database/tenant-transaction';
 import type { StripePaymentDto } from './dto/stripe-payment.dto';
 import { PaymentGateway } from './payment.gateway';
+import { verifyMpesaCallback, verifyStripePaymentIntent } from './payment-verification';
 
 @Injectable()
 export class PaymentService implements OnModuleInit {
@@ -50,19 +52,40 @@ export class PaymentService implements OnModuleInit {
     }
   }
 
-  private async requireOrderInShop(orderId: string, shopId: string) {
+  private async requireOrderInShop(orderId: string, shopId: string, scope: TenantDatabaseScope) {
     const selectedShop = shopId?.trim();
-    if (!selectedShop) throw new BadRequestException('Active shop context required');
-    const order = await this.prisma.event.findFirst({
-      where: {
-        event_type: 'pos_sale',
-        shop_id: selectedShop,
-        payload: { path: ['order_id'], equals: orderId },
-      },
-      select: { id: true, shop_id: true },
+    if (!selectedShop || scope.shopId !== selectedShop) throw new BadRequestException('Active authorized shop context required');
+    return withTenantDatabaseScope(this.prisma, scope, async (tx) => {
+      const order = await tx.event.findFirst({
+        where: { event_type: 'pos_sale', shop_id: selectedShop, payload: { path: ['order_id'], equals: orderId } },
+        select: { id: true, shop_id: true, payload: true },
+      });
+      if (!order) throw new BadRequestException('Order not found in the selected shop');
+      const orderPayload = (order.payload ?? {}) as Record<string, unknown>;
+      const orderTotal = toMoneyNumber(orderPayload.total_amount ?? orderPayload.total, NaN);
+      if (!Number.isFinite(orderTotal) || orderTotal <= 0) throw new BadRequestException('Order has no verifiable server total');
+      return { shopId: selectedShop, orderTotal };
     });
-    if (!order) throw new BadRequestException('Order not found in the selected shop');
-    return selectedShop;
+  }
+
+  /** Resolve a system-only scope from the durable provider transaction's shop.
+   * This bootstrap lookup is intentionally narrow and is used only after
+   * provider authentication and matching a previously persisted payment intent.
+   */
+  private async resolveProviderTenantScope(shopId: string): Promise<TenantDatabaseScope> {
+    const shop = await this.prisma.shop.findFirst({
+      where: { legacy_shop_id: shopId, is_active: true, tenant: { is: { status: 'ACTIVE' } } },
+      select: { id: true, tenant_id: true, legacy_shop_id: true },
+    });
+    if (!shop) throw new InternalServerErrorException('Provider transaction tenant is inactive or unavailable');
+    return {
+      userId: 'system:payment-provider-callback',
+      tenantId: shop.tenant_id,
+      shopId: shop.legacy_shop_id,
+      internalShopId: shop.id,
+      membershipId: `system:payment-provider-callback:${shop.id}`,
+      role: 'SYSTEM',
+    };
   }
 
   private getStripe(): Stripe {
@@ -117,12 +140,16 @@ export class PaymentService implements OnModuleInit {
   }
 
   // ═══════════════════ M-PESA STK ═══════════════════
-  async initiateMpesaPayment(dto: MpesaPaymentDto, actorUserId: string, selectedShopId: string) {
-    const shopId = await this.requireOrderInShop(dto.order_id, selectedShopId);
+  async initiateMpesaPayment(dto: MpesaPaymentDto, actorUserId: string, selectedShopId: string, tenantScope: TenantDatabaseScope) {
+    const order = await this.requireOrderInShop(dto.order_id, selectedShopId, tenantScope);
+    const shopId = order.shopId;
+    if (!Number.isFinite(dto.amount) || Math.abs(dto.amount - order.orderTotal) > 0.01 || Math.abs(order.orderTotal - Math.round(order.orderTotal)) > 0.01) {
+      throw new BadRequestException('M-Pesa amount must match the server order total in whole KES');
+    }
     const idempotencyKey = `mpesa-stk-${dto.order_id}`;
 
     const { isReplay, existing } =
-      await this.idempotencyService.enforce(idempotencyKey, dto, shopId);
+      await this.idempotencyService.enforce(idempotencyKey, dto, shopId, tenantScope);
     if (isReplay) {
       return {
         success: true,
@@ -131,6 +158,7 @@ export class PaymentService implements OnModuleInit {
       };
     }
 
+    const amountToCharge = Math.round(dto.amount);
     const token = await this.getMpesaAccessToken();
     const ts = this.timestamp();
     const shortcode = this.config.get<string>('MPESA_SHORTCODE')!;
@@ -160,7 +188,7 @@ export class PaymentService implements OnModuleInit {
         Password: this.mpesaPassword(ts),
         Timestamp: ts,
         TransactionType: 'CustomerPayBillOnline',
-        Amount: Math.round(dto.amount),
+        Amount: amountToCharge,
         PartyA: phone,
         PartyB: shortcode,
         PhoneNumber: phone,
@@ -181,13 +209,14 @@ export class PaymentService implements OnModuleInit {
 
     await this.eventStore.appendEvent({
       event_type: 'mpesa_stk_initiated',
+      tenant_scope: tenantScope,
       actor_user_id: actorUserId,
       idempotency_key: idempotencyKey,
-      total_cost: dto.amount,
+      total_cost: amountToCharge,
       payload: {
         shop_id: shopId,
         order_id: dto.order_id,
-        amount: dto.amount,
+        amount: amountToCharge,
         phone,
         checkout_request_id: checkoutRequestId,
         merchant_request_id: stkRes.data?.MerchantRequestID,
@@ -246,19 +275,43 @@ export class PaymentService implements OnModuleInit {
       return { ResultCode: 0, ResultDesc: 'Accepted' };
     }
     const shopId = pending.shop_id;
+    const tenantScope = await this.resolveProviderTenantScope(shopId);
     const amount = parsed.amount !== undefined ? toMoneyNumber(parsed.amount) : undefined;
     const mpesaReceipt = parsed.mpesaReceipt;
     const phone = parsed.phone;
-    const success = resultCode === 0;
+    const providerSuccess = resultCode === 0;
     const pendingPayload = (pending.payload ?? {}) as Record<string, unknown>;
     const orderId = String(pendingPayload.order_id ?? '');
+    const expectedAmount = toMoneyNumber(pendingPayload.amount, NaN);
+    const expectedPhone = this.normalizePhone(String(pendingPayload.phone ?? ''));
+    const verification = verifyMpesaCallback({
+      providerSuccess,
+      expectedAmount,
+      actualAmount: amount,
+      expectedPhone,
+      actualPhone: phone ? this.normalizePhone(phone) : undefined,
+    });
+    const { amountMismatch, phoneMismatch, succeeded: success } = verification;
+    if (amountMismatch || phoneMismatch) {
+      this.logger.error(`M-Pesa callback verification failed checkout=${checkoutRequestId} amountMismatch=${amountMismatch} phoneMismatch=${phoneMismatch}`);
+    }
 
-    if (amount !== undefined) {
-      const expected = toMoneyNumber(pendingPayload.amount, NaN);
-      if (Number.isFinite(expected) && Math.abs(expected - amount) > 0.05) {
-        this.logger.error(
-          `M-Pesa amount mismatch checkout=${checkoutRequestId} expected=${expected} got=${amount}`,
-        );
+    // A Safaricom receipt must never be applied to two different orders.
+    if (success && mpesaReceipt) {
+      const duplicateReceipt = await this.prisma.event.findFirst({
+        where: {
+          event_type: 'mpesa_callback_processed',
+          payload: { path: ['mpesa_receipt'], equals: mpesaReceipt },
+        },
+        select: { id: true, payload: true },
+      });
+      const duplicatePayload = (duplicateReceipt?.payload ?? {}) as Record<string, unknown>;
+      if (duplicateReceipt && (
+        String(duplicatePayload.order_id ?? '') !== orderId ||
+        String(duplicatePayload.checkout_request_id ?? '') !== checkoutRequestId
+      )) {
+        this.logger.error(`M-Pesa receipt already associated with another checkout/order: ${mpesaReceipt}`);
+        return { ResultCode: 0, ResultDesc: 'Accepted for investigation' };
       }
     }
 
@@ -268,6 +321,7 @@ export class PaymentService implements OnModuleInit {
       result_code: resultCode,
       result_desc: resultDesc,
       success,
+      verification_error: amountMismatch ? 'amount_mismatch' : phoneMismatch ? 'phone_mismatch' : undefined,
       amount,
       mpesa_receipt: mpesaReceipt,
       phone,
@@ -278,11 +332,13 @@ export class PaymentService implements OnModuleInit {
       idempotencyKey,
       callbackPayload,
       shopId,
+      tenantScope,
     );
     if (isReplay) return { ResultCode: 0, ResultDesc: 'Already processed' };
 
     await this.eventStore.appendEvent({
       event_type: 'mpesa_callback_processed',
+      tenant_scope: tenantScope,
       idempotency_key: idempotencyKey,
       total_cost: amount,
       payload: callbackPayload,
@@ -306,13 +362,14 @@ export class PaymentService implements OnModuleInit {
   }
 
   // ═══════════════════ STRIPE ═══════════════════
-  async createStripePaymentIntent(dto: StripePaymentDto, actorUserId: string, selectedShopId: string) {
-    const shopId = await this.requireOrderInShop(dto.order_id, selectedShopId);
+  async createStripePaymentIntent(dto: StripePaymentDto, actorUserId: string, selectedShopId: string, tenantScope: TenantDatabaseScope) {
+    const order = await this.requireOrderInShop(dto.order_id, selectedShopId, tenantScope);
+    const shopId = order.shopId;
     const stripe = this.getStripe();
     const idempotencyKey = `stripe-pi-${dto.order_id}`;
 
     const { isReplay, existing } =
-      await this.idempotencyService.enforce(idempotencyKey, dto, shopId);
+      await this.idempotencyService.enforce(idempotencyKey, dto, shopId, tenantScope);
     if (isReplay) {
       return {
         success: true,
@@ -322,7 +379,15 @@ export class PaymentService implements OnModuleInit {
     }
 
     const currency = (dto.currency || 'kes').toLowerCase();
-    const amountMinor = Math.round(dto.amount * 100);
+    const normalizedAmount = currency === 'jpy'
+      ? Math.round(dto.amount)
+      : Math.round(dto.amount * 100) / 100;
+    const amountMinor = currency === 'jpy'
+      ? normalizedAmount
+      : Math.round(normalizedAmount * 100);
+    if (!Number.isFinite(dto.amount) || Math.abs(normalizedAmount - order.orderTotal) > 0.01) {
+      throw new BadRequestException('Stripe amount must match the server-calculated order total');
+    }
 
     const intent = await stripe.paymentIntents.create(
       {
@@ -341,15 +406,16 @@ export class PaymentService implements OnModuleInit {
     try {
       await this.eventStore.appendEvent({
         event_type: 'stripe_payment_intent_created',
+        tenant_scope: tenantScope,
         actor_user_id: actorUserId,
         idempotency_key: idempotencyKey,
-        total_cost: dto.amount,
+        total_cost: normalizedAmount,
         payload: {
           shop_id: shopId,
           order_id: dto.order_id,
           payment_intent_id: intent.id,
           client_secret: intent.client_secret,
-          amount: dto.amount,
+          amount: normalizedAmount,
           currency,
           status: intent.status,
         },
@@ -409,33 +475,53 @@ export class PaymentService implements OnModuleInit {
     }
 
     const shopId = pending.shop_id;
-    const succeeded = event.type === 'payment_intent.succeeded';
-    const amount = (pi.amount || 0) / 100;
-    const callbackPayload = succeeded
-      ? {
-          shop_id: shopId,
-          payment_intent_id: pi.id,
-          order_id: pi.metadata?.order_id,
-          amount,
-          currency: pi.currency,
-          status: pi.status,
-        }
-      : {
-          shop_id: shopId,
-          payment_intent_id: pi.id,
-          order_id: pi.metadata?.order_id,
-          status: pi.status,
-        };
+    const tenantScope = await this.resolveProviderTenantScope(shopId);
+    const providerSucceeded = event.type === 'payment_intent.succeeded';
+    const currency = String(pi.currency || '').toLowerCase();
+    const amount = (providerSucceeded ? pi.amount_received : pi.amount) / (currency === 'jpy' ? 1 : 100);
+    const pendingPayload = (pending.payload ?? {}) as Record<string, unknown>;
+    const expectedAmount = toMoneyNumber(pendingPayload.amount, NaN);
+    const verification = verifyStripePaymentIntent({
+      providerSuccess: providerSucceeded,
+      expectedAmount,
+      actualAmount: amount,
+      expectedCurrency: String(pendingPayload.currency ?? ''),
+      actualCurrency: pi.currency,
+      expectedOrderId: String(pendingPayload.order_id ?? ''),
+      actualOrderId: String(pi.metadata?.order_id ?? ''),
+    });
+    const { amountMismatch, currencyMismatch, orderMismatch, succeeded } = verification;
+    if (providerSucceeded && !succeeded) {
+      this.logger.error(`Stripe payment verification failed intent=${pi.id} amountMismatch=${amountMismatch} currencyMismatch=${currencyMismatch} orderMismatch=${orderMismatch}`);
+    }
+    if (succeeded) {
+      const priorSuccess = await withTenantDatabaseScope(this.prisma, tenantScope, (tx) => tx.event.findFirst({
+        where: { event_type: 'stripe_payment_succeeded', shop_id: shopId, payload: { path: ['payment_intent_id'], equals: pi.id } },
+        select: { id: true },
+      }));
+      if (priorSuccess) return { received: true };
+    }
+    const callbackPayload = {
+      shop_id: shopId,
+      payment_intent_id: pi.id,
+      order_id: pi.metadata?.order_id,
+      amount,
+      currency: pi.currency,
+      status: succeeded ? pi.status : 'verification_failed',
+      verification_error: amountMismatch ? 'amount_mismatch' : currencyMismatch ? 'currency_mismatch' : orderMismatch ? 'order_mismatch' : undefined,
+    };
     const idempotencyKey = `stripe-wh-${event.id}`;
     const { isReplay } = await this.idempotencyService.enforce(
       idempotencyKey,
       callbackPayload,
       shopId,
+      tenantScope,
     );
     if (isReplay) return { received: true };
 
     await this.eventStore.appendEvent({
-      event_type: succeeded ? 'stripe_payment_succeeded' : 'stripe_payment_failed',
+      event_type: succeeded ? 'stripe_payment_succeeded' : providerSucceeded ? 'stripe_payment_verification_failed' : 'stripe_payment_failed',
+      tenant_scope: tenantScope,
       idempotency_key: idempotencyKey,
       total_cost: succeeded ? amount : undefined,
       payload: callbackPayload,

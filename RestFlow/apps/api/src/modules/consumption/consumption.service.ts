@@ -1,7 +1,11 @@
 import { toMoneyNumber } from '../../common/utils/money.util';
 // apps/api/src/modules/consumption/consumption.service.ts
-import { Injectable, Logger } from '@nestjs/common';
+import { BadRequestException, ForbiddenException, Injectable, Logger } from '@nestjs/common';
 import { PrismaService } from '../../../prisma/prisma.service';
+import { Prisma } from '@prisma/client';
+import { AsyncLocalStorage } from 'node:async_hooks';
+import { TenantScopeContext } from '../../common/database/tenant-scope-context';
+import { withTenantDatabaseScope } from '../../common/database/tenant-transaction';
 import type {
   ConsumptionSummary,
   TopConsumedProduct,
@@ -58,6 +62,19 @@ function round(n: number, d = 2) {
 @Injectable()
 export class ConsumptionService {
   private readonly logger = new Logger(ConsumptionService.name);
+  private readonly tenantTx = new AsyncLocalStorage<Prisma.TransactionClient>();
+
+  private get db(): Prisma.TransactionClient | PrismaService {
+    return this.tenantTx.getStore() ?? this.prisma;
+  }
+
+  private withShopScope<T>(shopId: string, work: () => Promise<T>): Promise<T> {
+    const scope = TenantScopeContext.get();
+    if (!scope || scope.shopId !== shopId) {
+      throw new ForbiddenException('Trusted tenant scope is required for consumption access');
+    }
+    return withTenantDatabaseScope(this.prisma, scope, (tx) => this.tenantTx.run(tx, work));
+  }
 
   constructor(private readonly prisma: PrismaService) {}
 
@@ -68,11 +85,13 @@ export class ConsumptionService {
    * - Revenue from pos_sale totals (events), with salesProjection as fallback
    * Production batches are excluded from food-cost % (they are not sold COGS).
    */
-  async getSummary(
-    shopId: string,
-    from?: string,
-    to?: string,
-  ): Promise<ConsumptionSummary> {
+  async getSummary(shopId: string, from?: string, to?: string): Promise<ConsumptionSummary> {
+    const selected = shopId?.trim();
+    if (!selected) throw new BadRequestException('Active shop context required');
+    return this.withShopScope(selected, () => this.getSummaryInternal(selected, from, to));
+  }
+
+  private async getSummaryInternal(shopId: string, from?: string, to?: string): Promise<ConsumptionSummary> {
     const fromDate = from ? new Date(from) : this.daysAgo(30);
     const toDate = to ? new Date(to) : new Date();
     fromDate.setHours(0, 0, 0, 0);
@@ -81,7 +100,7 @@ export class ConsumptionService {
     const periods = this.buildPeriodKeys(fromDate, toDate);
 
     const [events, salesRows] = await Promise.all([
-      this.prisma.event.findMany({
+      this.db.event.findMany({
         where: {
           shop_id: shopId,
           created_at: { gte: fromDate, lte: toDate },
@@ -104,7 +123,7 @@ export class ConsumptionService {
         orderBy: { created_at: 'asc' },
         take: 5000,
       }),
-      this.prisma.salesProjection.findMany({
+      this.db.salesProjection.findMany({
         where: { shop_id: shopId, period: { in: periods } },
         select: { total_sales: true },
       }),
@@ -224,16 +243,17 @@ export class ConsumptionService {
     };
   }
 
-  async byProduct(
-    productId: string,
-    shopId: string,
-    from?: string,
-    to?: string,
-  ) {
-    const summary = await this.getSummary(shopId, from, to);
+  async byProduct(productId: string, shopId: string, from?: string, to?: string) {
+    const selected = shopId?.trim();
+    if (!selected) throw new BadRequestException('Active shop context required');
+    return this.withShopScope(selected, () => this.byProductInternal(productId, selected, from, to));
+  }
+
+  private async byProductInternal(productId: string, shopId: string, from?: string, to?: string) {
+    const summary = await this.getSummaryInternal(shopId, from, to);
     const row = summary.topProducts.find((p) => p.itemId === productId);
 
-    const stock = await this.prisma.inventoryProjection.findUnique({
+    const stock = await this.db.inventoryProjection.findUnique({
       where: {
         shop_id_item_id: { shop_id: shopId, item_id: productId },
       },
@@ -253,13 +273,14 @@ export class ConsumptionService {
     };
   }
 
-  async byMenuItem(
-    menuItemId: string,
-    shopId: string,
-    from?: string,
-    to?: string,
-  ) {
-    const summary = await this.getSummary(shopId, from, to);
+  async byMenuItem(menuItemId: string, shopId: string, from?: string, to?: string) {
+    const selected = shopId?.trim();
+    if (!selected) throw new BadRequestException('Active shop context required');
+    return this.withShopScope(selected, () => this.byMenuItemInternal(menuItemId, selected, from, to));
+  }
+
+  private async byMenuItemInternal(menuItemId: string, shopId: string, from?: string, to?: string) {
+    const summary = await this.getSummaryInternal(shopId, from, to);
     const row = summary.topMenuItems.find((m) => m.menuItemId === menuItemId);
 
     return {
@@ -275,7 +296,13 @@ export class ConsumptionService {
   }
 
   async getAlerts(shopId: string): Promise<ConsumptionAlert[]> {
-    const summary = await this.getSummary(shopId);
+    const selected = shopId?.trim();
+    if (!selected) throw new BadRequestException('Active shop context required');
+    return this.withShopScope(selected, () => this.getAlertsInternal(selected));
+  }
+
+  private async getAlertsInternal(shopId: string): Promise<ConsumptionAlert[]> {
+    const summary = await this.getSummaryInternal(shopId);
     const alerts: ConsumptionAlert[] = [];
     const now = new Date().toISOString();
 
@@ -316,7 +343,7 @@ export class ConsumptionService {
     if (itemIds.length === 0) return map;
 
     const unique = [...new Set(itemIds.filter(Boolean))];
-    const recipes = await this.prisma.recipe.findMany({
+    const recipes = await this.db.recipe.findMany({
       where: {
         shop_id: shopId,
         OR: [{ item_id: { in: unique } }, { id: { in: unique } }],
@@ -503,7 +530,7 @@ export class ConsumptionService {
     if (need.length === 0) return uses;
 
     const unique = [...new Set(need)];
-    const rows = await this.prisma.inventoryProjection.findMany({
+    const rows = await this.db.inventoryProjection.findMany({
       where: {
         shop_id: shopId,
         item_id: { in: unique },
@@ -525,7 +552,7 @@ export class ConsumptionService {
     }
 
     // FG recipe cost when inventory WAC missing (pieces already converted or still pcs)
-    const fgCosts = await this.loadFinishedGoodPieceCosts(unique);
+    const fgCosts = await this.loadFinishedGoodPieceCosts(shopId, unique);
 
     return uses.map((u) => {
       if (u.unitCost > 0 && u.value > 0) return u;
@@ -551,6 +578,7 @@ export class ConsumptionService {
 
   /** Michael FG formula: costPerPiece = unit_weight × (ingredient batch cost / standard_yield) */
   private async loadFinishedGoodPieceCosts(
+    shopId: string,
     itemIds: string[],
   ): Promise<Map<string, { costPerPiece: number; costPerYield: number; unitWeight: number }>> {
     const map = new Map<
@@ -559,8 +587,12 @@ export class ConsumptionService {
     >();
     if (itemIds.length === 0) return map;
 
-    const outputs = await this.prisma.recipeOutput.findMany({
-      where: { item_id: { in: itemIds }, is_active: true },
+    const outputs = await this.db.recipeOutput.findMany({
+      where: {
+        item_id: { in: itemIds },
+        is_active: true,
+        recipe: { is: { shop_id: shopId } },
+      },
       include: {
         recipe: {
           include: { ingredients: true },

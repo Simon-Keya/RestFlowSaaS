@@ -1,6 +1,11 @@
 // apps/api/src/modules/dashboard/dashboard.service.ts
 import { BadRequestException, Injectable, Logger, Optional } from '@nestjs/common';
 import { PrismaService } from '../../../prisma/prisma.service';
+import { Prisma } from '@prisma/client';
+import { AsyncLocalStorage } from 'node:async_hooks';
+import { ForbiddenException } from '@nestjs/common';
+import { TenantScopeContext } from '../../common/database/tenant-scope-context';
+import { withTenantDatabaseScope } from '../../common/database/tenant-transaction';
 import { InventoryGateway } from '../inventory/inventory.gateway';
 import { ConsumptionService } from '../consumption/consumption.service';
 
@@ -75,6 +80,19 @@ function shopPath(shopId: string, path: string): string {
 @Injectable()
 export class DashboardService {
   private readonly logger = new Logger(DashboardService.name);
+  private readonly tenantTx = new AsyncLocalStorage<Prisma.TransactionClient>();
+
+  private get db(): Prisma.TransactionClient | PrismaService {
+    return this.tenantTx.getStore() ?? this.prisma;
+  }
+
+  private withShopScope<T>(shopId: string, work: () => Promise<T>): Promise<T> {
+    const scope = TenantScopeContext.get();
+    if (!scope || scope.shopId !== shopId) {
+      throw new ForbiddenException('Trusted tenant scope is required for dashboard access');
+    }
+    return withTenantDatabaseScope(this.prisma, scope, (tx) => this.tenantTx.run(tx, work));
+  }
 
   constructor(
     private readonly prisma: PrismaService,
@@ -88,11 +106,12 @@ export class DashboardService {
     return shopId;
   }
 
-  async getSummary(
-    shopId: string,
-    from?: string,
-    to?: string,
-  ): Promise<ShopSummary> {
+  async getSummary(shopId: string, from?: string, to?: string): Promise<ShopSummary> {
+    const selected = this.requireShopId(shopId);
+    return this.withShopScope(selected, () => this.getSummaryInternal(selected, from, to));
+  }
+
+  private async getSummaryInternal(shopId: string, from?: string, to?: string): Promise<ShopSummary> {
     shopId = this.requireShopId(shopId);
     const fromDate = this.parseDateInput(from) ?? this.startOfUtcDay(new Date());
     const toDate = this.parseDateInput(to) ?? this.startOfUtcDay(new Date());
@@ -108,7 +127,7 @@ export class DashboardService {
       openApprovals,
       inventoryValueSplit,
     ] = await Promise.all([
-        this.prisma.salesProjection.findMany({
+        this.db.salesProjection.findMany({
           where: {
             shop_id: shopId,
             period: { in: periodKeys },
@@ -116,7 +135,7 @@ export class DashboardService {
           select: { total_sales: true, total_orders: true },
         }),
         this.countLowStockItems(shopId),
-        this.prisma.inventoryProjection.count({
+        this.db.inventoryProjection.count({
           where: {
             shop_id: shopId,
             days_to_expiry_min: { lte: 3, not: null },
@@ -146,11 +165,12 @@ export class DashboardService {
     };
   }
 
-  async getKpis(
-    shopId: string,
-    from?: string,
-    to?: string,
-  ): Promise<DashboardKpis> {
+  async getKpis(shopId: string, from?: string, to?: string): Promise<DashboardKpis> {
+    const selected = this.requireShopId(shopId);
+    return this.withShopScope(selected, () => this.getKpisInternal(selected, from, to));
+  }
+
+  private async getKpisInternal(shopId: string, from?: string, to?: string): Promise<DashboardKpis> {
     shopId = this.requireShopId(shopId);
     const fromDate =
       this.parseDateInput(from) ?? this.startOfUtcDay(this.daysAgo(30));
@@ -166,7 +186,7 @@ export class DashboardService {
 
     const [salesRows, wasteValue, inventoryAgg, accuracy, consumption] =
       await Promise.all([
-        this.prisma.salesProjection.findMany({
+        this.db.salesProjection.findMany({
           where: {
             shop_id: shopId,
             period: { in: periods },
@@ -175,7 +195,7 @@ export class DashboardService {
         }),
         // Period-scoped waste (NOT lifetime WasteProjection totals)
         this.sumWasteValueInRange(shopId, rangeStart, rangeEnd),
-        this.prisma.inventoryProjection.aggregate({
+        this.db.inventoryProjection.aggregate({
           where: { shop_id: shopId },
           _sum: { total_value: true },
         }),
@@ -226,7 +246,7 @@ export class DashboardService {
   private async computeInventoryAccuracy(
     shopId: string,
   ): Promise<number | null> {
-    const event = await this.prisma.event.findFirst({
+    const event = await this.db.event.findFirst({
       where: {
         shop_id: shopId,
         event_type: {
@@ -270,10 +290,15 @@ export class DashboardService {
   }
 
   async getAlerts(shopId: string): Promise<DashboardAlert[]> {
+    const selected = this.requireShopId(shopId);
+    return this.withShopScope(selected, () => this.getAlertsInternal(selected));
+  }
+
+  private async getAlertsInternal(shopId: string): Promise<DashboardAlert[]> {
     shopId = this.requireShopId(shopId);
     const [lowStock, nearExpiry, pendingApprovals] = await Promise.all([
       this.findLowStockRows(shopId, 15),
-      this.prisma.inventoryProjection.findMany({
+      this.db.inventoryProjection.findMany({
         where: {
           shop_id: shopId,
           days_to_expiry_min: { lte: 3, not: null },
@@ -335,7 +360,7 @@ export class DashboardService {
     }
 
     // COG Phase 6: cost-missing stock (qty on hand, no WAC)
-    const costMissingRows = await this.prisma.inventoryProjection.findMany({
+    const costMissingRows = await this.db.inventoryProjection.findMany({
       where: {
         shop_id: shopId,
         available_stock: { gt: 0 },
@@ -422,7 +447,7 @@ export class DashboardService {
     from: Date,
     to: Date,
   ): Promise<number> {
-    const events = await this.prisma.event.findMany({
+    const events = await this.db.event.findMany({
       where: {
         shop_id: shopId,
         event_type: {
@@ -498,7 +523,7 @@ export class DashboardService {
    * That filter drops rows where payload.rejected is absent (normal receives).
    */
   private async countOpenApprovals(shopId: string): Promise<number> {
-    const rows = await this.prisma.event.findMany({
+    const rows = await this.db.event.findMany({
       where: {
         shop_id: shopId,
         approved_by_id: null,
@@ -516,7 +541,7 @@ export class DashboardService {
   ): Promise<
     Array<{ id: string; event_type: string; created_at: Date }>
   > {
-    const rows = await this.prisma.event.findMany({
+    const rows = await this.db.event.findMany({
       where: {
         shop_id: shopId,
         approved_by_id: null,
@@ -538,7 +563,7 @@ export class DashboardService {
   }
 
   private async countLowStockItems(shopId: string): Promise<number> {
-    const rows = await this.prisma.inventoryProjection.findMany({
+    const rows = await this.db.inventoryProjection.findMany({
       where: { shop_id: shopId },
       select: {
         available_stock: true,
@@ -559,7 +584,7 @@ export class DashboardService {
   }
 
   private async findLowStockRows(shopId: string, take: number) {
-    const rows = await this.prisma.inventoryProjection.findMany({
+    const rows = await this.db.inventoryProjection.findMany({
       where: { shop_id: shopId },
       select: {
         item_id: true,
@@ -588,7 +613,7 @@ export class DashboardService {
     rawInventoryValue: number;
     costMissingCount: number;
   }> {
-    const rows = await this.prisma.inventoryProjection.findMany({
+    const rows = await this.db.inventoryProjection.findMany({
       where: { shop_id: shopId },
       include: {
         item: { select: { category: true, name: true } },

@@ -4,10 +4,7 @@ import {
   Injectable,
   Logger,
 } from '@nestjs/common';
-import { AsyncLocalStorage } from 'node:async_hooks';
 import { Prisma } from '@prisma/client';
-import { TenantScopeContext } from '../common/database/tenant-scope-context';
-import { withTenantDatabaseScope, type TenantDatabaseScope } from '../common/database/tenant-transaction';
 import { PrismaService } from '../../prisma/prisma.service';
 
 export type ConsumedBatchSlice = {
@@ -57,31 +54,8 @@ function roundMoney(n: number, decimals = 6): number {
 @Injectable()
 export class FefoStockService {
   private readonly logger = new Logger(FefoStockService.name);
-  private readonly txContext = new AsyncLocalStorage<{ tx: Prisma.TransactionClient; scope: TenantDatabaseScope }>();
-  private get db(): Prisma.TransactionClient | PrismaService { return this.txContext.getStore()?.tx ?? this.prisma; }
 
   constructor(private readonly prisma: PrismaService) {}
-
-  async runInTenantTransaction<T>(scope: TenantDatabaseScope, work: (tx: Prisma.TransactionClient) => Promise<T>): Promise<T> {
-    if (!scope?.shopId || !scope.tenantId || !scope.userId) throw new BadRequestException('Complete trusted tenant scope is required for stock projection');
-    const current = this.txContext.getStore();
-    if (current) {
-      if (current.scope.tenantId !== scope.tenantId || current.scope.shopId !== scope.shopId || current.scope.userId !== scope.userId) throw new BadRequestException('Nested FEFO transaction scope mismatch');
-      return work(current.tx);
-    }
-    return withTenantDatabaseScope(this.prisma, scope, (tx) => this.txContext.run({ tx, scope }, () => work(tx)));
-  }
-
-  private async withScope<T>(shopId: string, work: () => Promise<T>): Promise<T> {
-    const scope = TenantScopeContext.get();
-    if (!scope || scope.shopId !== shopId) throw new BadRequestException('Trusted tenant scope is required and must match FEFO shop');
-    const current = this.txContext.getStore();
-    if (current) {
-      if (current.scope.tenantId !== scope.tenantId || current.scope.shopId !== scope.shopId || current.scope.userId !== scope.userId) throw new BadRequestException('Nested FEFO tenant scope mismatch');
-      return work();
-    }
-    return withTenantDatabaseScope(this.prisma, scope, (tx) => this.txContext.run({ tx, scope }, work));
-  }
 
   private requireShopId(value: string | undefined): string {
     const shopId = value?.trim();
@@ -110,15 +84,19 @@ export class FefoStockService {
 
   async getWac(shopId: string, itemId: string): Promise<number> {
     const selectedShop = this.requireShopId(shopId);
-    return this.withScope(selectedShop, async () => {
-      const row = await this.db.inventoryProjection.findUnique({ where: { shop_id_item_id: { shop_id: selectedShop, item_id: itemId } } });
-      if (!row) return 0;
-      let wac = asNumber(row.avg_unit_cost, 0);
-      const stock = asNumber(row.available_stock, 0);
-      const value = asNumber(row.total_value, 0);
-      if (wac <= 0 && stock > 0 && value > 0) wac = roundMoney(value / stock);
-      return wac;
+    const row = await this.prisma.inventoryProjection.findUnique({
+      where: {
+        shop_id_item_id: { shop_id: selectedShop, item_id: itemId },
+      },
     });
+    if (!row) return 0;
+    let wac = asNumber(row.avg_unit_cost, 0);
+    const stock = asNumber(row.available_stock, 0);
+    const value = asNumber(row.total_value, 0);
+    if (wac <= 0 && stock > 0 && value > 0) {
+      wac = roundMoney(value / stock);
+    }
+    return wac;
   }
 
   /**
@@ -141,7 +119,6 @@ export class FefoStockService {
     movementType?: string;
   }): Promise<{ newWac: number; batchId: string }> {
     const shopId = this.requireShopId(opts.shopId);
-    return this.withScope(shopId, async () => {
     const qty = Math.max(0, opts.quantity);
     const unitCost = Math.max(0, opts.unitCost);
     if (qty <= 0) {
@@ -155,7 +132,7 @@ export class FefoStockService {
       unitCost,
     );
 
-    const batch = await (async (tx: Prisma.TransactionClient | PrismaService) => {
+    const batch = await this.prisma.$transaction(async (tx) => {
       const created = await tx.inventoryBatch.create({
         data: {
           shop_id: shopId,
@@ -184,9 +161,9 @@ export class FefoStockService {
         },
       });
       return created;
-    })(this.db);
+    });
 
-    await this.db.inventoryProjection.updateMany({
+    await this.prisma.inventoryProjection.updateMany({
       where: {
         shop_id: shopId,
         item_id: opts.itemId,
@@ -208,13 +185,11 @@ export class FefoStockService {
     );
 
     return { newWac, batchId: batch.id };
-    });
   }
 
   async refreshNearestExpiry(shopId: string, itemId: string): Promise<void> {
     shopId = this.requireShopId(shopId);
-    return this.withScope(shopId, async () => {
-    const open = await this.db.inventoryBatch.findMany({
+    const open = await this.prisma.inventoryBatch.findMany({
       where: {
         shop_id: shopId,
         item_id: itemId,
@@ -231,10 +206,12 @@ export class FefoStockService {
       const ms = nearest.getTime() - Date.now();
       days = Math.ceil(ms / (24 * 60 * 60 * 1000));
     }
-    await this.db.inventoryProjection.updateMany({
+    await this.prisma.inventoryProjection.updateMany({
       where: { shop_id: shopId, item_id: itemId },
-      data: { next_expiry_date: nearest, days_to_expiry_min: days },
-    });
+      data: {
+        next_expiry_date: nearest,
+        days_to_expiry_min: days,
+      },
     });
   }
 
@@ -253,7 +230,6 @@ export class FefoStockService {
     if (!Number.isFinite(need) || need < 0) {
       throw new BadRequestException('Requested stock quantity must be valid');
     }
-    return this.withScope(shop, async () => {
     if (need <= 0) {
       return {
         itemId,
@@ -271,7 +247,7 @@ export class FefoStockService {
     // Expiry dates are treated as shop-local calendar dates. A batch expiring today
     // remains usable until the next midnight in Africa/Nairobi.
     const todayStart = this.shopLocalDayStart(new Date());
-    const allocation = await (async (tx: Prisma.TransactionClient | PrismaService) => {
+    const allocation = await this.prisma.$transaction(async (tx) => {
       // Lock the eligible rows and read the post-lock quantities. PostgreSQL rechecks
       // the predicate after waiting for a concurrent updater, preventing stale drains.
       const batches = await tx.$queryRaw<Array<{
@@ -335,7 +311,7 @@ export class FefoStockService {
         });
       }
       return { remaining, slices, consumed: need - remaining };
-    })(this.db);
+    }, { maxWait: 20000, timeout: 30000 });
 
     const unitCostWac = await this.getWac(shop, itemId);
     const value = roundMoney(allocation.consumed * unitCostWac, 4);
@@ -345,8 +321,14 @@ export class FefoStockService {
       `FEFO consume ${itemId} qty=${allocation.consumed} slices=${allocation.slices.length} wac=${unitCostWac}`,
     );
 
-    return { itemId, shopId: shop, quantity: allocation.consumed, unitCostWac, value, slices: allocation.slices };
-    });
+    return {
+      itemId,
+      shopId: shop,
+      quantity: allocation.consumed,
+      unitCostWac,
+      value,
+      slices: allocation.slices,
+    };
   }
 
   /** Start of the current calendar day in the shop's Africa/Nairobi timezone. */
@@ -369,16 +351,14 @@ export class FefoStockService {
    * If projection has stock but no open lots, seed one synthetic lot so FEFO can run.
    */
   async ensureOpenLots(shopId: string, itemId: string): Promise<void> {
-    shopId = this.requireShopId(shopId);
-    return this.withScope(shopId, async () => {
     // Only seed truly legacy projection-only items. A depleted historical batch
     // means the item has already entered batch accounting and must never be reseeded.
-    const batchCount = await this.db.inventoryBatch.count({
+    const batchCount = await this.prisma.inventoryBatch.count({
       where: { shop_id: shopId, item_id: itemId },
     });
     if (batchCount > 0) return;
 
-    const proj = await this.db.inventoryProjection.findUnique({
+    const proj = await this.prisma.inventoryProjection.findUnique({
       where: {
         shop_id_item_id: { shop_id: shopId, item_id: itemId },
       },
@@ -391,7 +371,7 @@ export class FefoStockService {
       unitCost = asNumber(proj?.total_value, 0) / stock;
     }
 
-    await (async (tx: Prisma.TransactionClient | PrismaService) => {
+    await this.prisma.$transaction(async (tx) => {
       const existing = await tx.inventoryBatch.count({ where: { shop_id: shopId, item_id: itemId } });
       if (existing > 0) return;
       const batch = await tx.inventoryBatch.create({
@@ -419,12 +399,11 @@ export class FefoStockService {
           idempotency_key: `opening:${shopId}:${itemId}`,
         },
       });
-    })(this.db);
+    });
 
     this.logger.log(
       `Seeded synthetic FEFO lot for ${itemId} qty=${stock} shop=${shopId}`,
     );
-    });
   }
 
   /**
@@ -435,9 +414,8 @@ export class FefoStockService {
     shopId: string,
   ): Promise<Map<string, { qty: number; value: number }>> {
     const shop = this.requireShopId(shopId);
-    return this.withScope(shop, async () => {
     const todayStart = this.shopLocalDayStart(new Date());
-    const batches = await this.db.inventoryBatch.findMany({
+    const batches = await this.prisma.inventoryBatch.findMany({
       where: {
         shop_id: shop,
         qty_remaining: { gt: 0 },
@@ -455,6 +433,5 @@ export class FefoStockService {
       map.set(b.item_id, cur);
     }
     return map;
-    });
   }
 }

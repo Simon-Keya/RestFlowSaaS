@@ -30,6 +30,12 @@ type Event struct {
 }
 
 // AppendInput is the data required to append a new event.
+type RelatedEventInput struct {
+	EventType      string
+	IdempotencyKey string
+	Payload        map[string]interface{}
+}
+
 type AppendInput struct {
 	EventType      string
 	ActorUserID    *string
@@ -45,46 +51,49 @@ type AppendInput struct {
 	WasteReason    *string
 	WastePhotoURL  *string
 	Payload        map[string]interface{}
+	// RelatedEvents are persisted and projected in the same transaction as the parent event.
+	RelatedEvents []RelatedEventInput
 }
 
 // Known event types — do not rename without a compatibility mapping.
 const (
-	EventPosSale                    = "pos_sale"
-	EventOrderSentToKitchen         = "order_sent_to_kitchen"
-	EventOrderStatusUpdated         = "order_status_updated"
-	EventOrderPaymentUpdated        = "order_payment_updated"
-	EventReceived                   = "received"
-	EventRefillRequested            = "refill_requested"
-	EventRefillIssued               = "refill_issued"
-	EventProductionStarted          = "production_started"
-	EventProductionFinished         = "production_finished"
-	EventPrePrepCompleted           = "pre_prep_completed"
-	EventWasteRecorded              = "waste_recorded"
-	EventBatchExpired               = "batch_expired"
-	EventVarianceBatch              = "variance_batch"
-	EventVarianceFlagged            = "variance_flagged"
-	EventVarianceReasonSubmitted    = "variance_reason_submitted"
-	EventApprovalGranted            = "approval_granted"
-	EventApprovalRejected           = "approval_rejected"
-	EventRecipeCreated              = "recipe_created"
-	EventRecipeUpdated              = "recipe_updated"
-	EventRecipeIngredientAdded      = "recipe_ingredient_added"
-	EventRecipeOutputAdded          = "recipe_output_added"
-	EventMenuCreated                = "menu_created"
-	EventMenuCategoryCreated        = "menu_category_created"
-	EventMenuItemCreated            = "menu_item_created"
-	EventMenuItemAdded              = "menu_item_added"
-	EventComboCreated               = "combo_created"
-	EventFinishedGoodAdded          = "finished_good_added"
-	EventFinishedGoodAdjusted       = "finished_good_adjusted"
-	EventStockCountCompleted        = "stock_count_completed"
-	EventClosingStockCounted        = "closing_stock_counted"
-	EventMpesaStkInitiated          = "mpesa_stk_initiated"
-	EventMpesaCallbackProcessed     = "mpesa_callback_processed"
-	EventStripePaymentIntentCreated = "stripe_payment_intent_created"
-	EventStripePaymentSucceeded     = "stripe_payment_succeeded"
-	EventStripePaymentFailed        = "stripe_payment_failed"
-	EventNotificationCreated        = "notification_created"
-	EventClientSyncAck              = "client_sync_ack"
-	EventUserRoleChanged            = "user_role_changed"
+	EventPosSale                         = "pos_sale"
+	EventOrderSentToKitchen              = "order_sent_to_kitchen"
+	EventOrderStatusUpdated              = "order_status_updated"
+	EventOrderPaymentUpdated             = "order_payment_updated"
+	EventReceived                        = "received"
+	EventRefillRequested                 = "refill_requested"
+	EventRefillIssued                    = "refill_issued"
+	EventProductionStarted               = "production_started"
+	EventProductionFinished              = "production_finished"
+	EventPrePrepCompleted                = "pre_prep_completed"
+	EventWasteRecorded                   = "waste_recorded"
+	EventBatchExpired                    = "batch_expired"
+	EventVarianceBatch                   = "variance_batch"
+	EventVarianceFlagged                 = "variance_flagged"
+	EventVarianceReasonSubmitted         = "variance_reason_submitted"
+	EventApprovalGranted                 = "approval_granted"
+	EventApprovalRejected                = "approval_rejected"
+	EventRecipeCreated                   = "recipe_created"
+	EventRecipeUpdated                   = "recipe_updated"
+	EventRecipeIngredientAdded           = "recipe_ingredient_added"
+	EventRecipeOutputAdded               = "recipe_output_added"
+	EventMenuCreated                     = "menu_created"
+	EventMenuCategoryCreated             = "menu_category_created"
+	EventMenuItemCreated                 = "menu_item_created"
+	EventMenuItemAdded                   = "menu_item_added"
+	EventComboCreated                    = "combo_created"
+	EventFinishedGoodAdded               = "finished_good_added"
+	EventFinishedGoodAdjusted            = "finished_good_adjusted"
+	EventStockCountCompleted             = "stock_count_completed"
+	EventClosingStockCounted             = "closing_stock_counted"
+	EventMpesaStkInitiated               = "mpesa_stk_initiated"
+	EventMpesaCallbackProcessed          = "mpesa_callback_processed"
+	EventStripePaymentIntentCreated      = "stripe_payment_intent_created"
+	EventStripePaymentSucceeded          = "stripe_payment_succeeded"
+	EventStripePaymentFailed             = "stripe_payment_failed"
+	EventStripePaymentVerificationFailed = "stripe_payment_verification_failed"
+	EventNotificationCreated             = "notification_created"
+	EventClientSyncAck                   = "client_sync_ack"
+	EventUserRoleChanged                 = "user_role_changed"
 )

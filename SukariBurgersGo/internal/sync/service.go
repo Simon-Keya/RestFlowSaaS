@@ -2,12 +2,11 @@ package sync
 
 import (
 	"context"
-	"fmt"
-	"github.com/restflow/api-go/internal/tenant"
+	"errors"
 
-	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/restflow/api-go/internal/eventstore"
+	"github.com/restflow/api-go/internal/tenant"
 	apperrors "github.com/restflow/api-go/pkg/errors"
 )
 
@@ -50,52 +49,54 @@ func (s *Service) Bulk(ctx context.Context, shopID, actorUserID string, events [
 		actorPtr = &actorUserID
 	}
 	result := &BulkResult{Results: []map[string]interface{}{}}
+	seen := make(map[string]struct{}, len(events))
 	for _, ev := range events {
-		if ev.EventType == "" {
+		if ev.ClientID == "" {
 			result.Failed++
-			result.Results = append(result.Results, map[string]interface{}{"error": "event_type required", "client_id": ev.ClientID})
+			result.Results = append(result.Results, map[string]interface{}{"error": "stable client_id required", "status": "failed"})
 			continue
 		}
+		if _, duplicate := seen[ev.ClientID]; duplicate {
+			result.Failed++
+			result.Results = append(result.Results, map[string]interface{}{"client_id": ev.ClientID, "error": "duplicate client_id in sync batch", "status": "failed"})
+			continue
+		}
+		seen[ev.ClientID] = struct{}{}
 		key := ev.IdempotencyKey
 		if key == "" {
-			key = "sync-" + uuid.New().String()
+			key = "sync-client-" + ev.ClientID
 		}
-		payload := ev.Payload
-		if payload == nil {
-			payload = map[string]interface{}{}
+		payload := map[string]interface{}{
+			"shop_id":              shopID,
+			"client_id":            ev.ClientID,
+			"requested_event_type": ev.EventType,
+			"body":                 ev.Payload,
 		}
-		payload["shop_id"] = shopID
-		if ev.ClientID != "" {
-			payload["client_id"] = ev.ClientID
+		existing, findErr := s.eventStore.FindByIdempotencyKey(ctx, shopID, key)
+		if findErr != nil && !errors.Is(findErr, eventstore.ErrEventNotFound) {
+			result.Failed++
+			result.Results = append(result.Results, map[string]interface{}{"client_id": ev.ClientID, "error": findErr.Error(), "status": "failed"})
+			continue
 		}
-		existing, _ := s.eventStore.FindByIdempotencyKey(ctx, shopID, key)
+		event, appendErr := s.eventStore.Append(ctx, eventstore.AppendInput{
+			// Offline bulk sync is an audit acknowledgement only. Business events
+			// must be replayed through their normal domain endpoint and validation.
+			EventType: eventstore.EventClientSyncAck, ActorUserID: actorPtr,
+			IdempotencyKey: key, Payload: payload,
+		})
+		if appendErr != nil {
+			result.Failed++
+			result.Results = append(result.Results, map[string]interface{}{"client_id": ev.ClientID, "error": appendErr.Error(), "status": "failed"})
+			continue
+		}
+		status := "accepted"
 		if existing != nil {
 			result.Replayed++
-			result.Results = append(result.Results, map[string]interface{}{
-				"client_id": ev.ClientID, "event_id": existing.ID, "status": "replayed",
-			})
-			continue
+			status = "replayed"
+		} else {
+			result.Accepted++
 		}
-		event, err := s.eventStore.Append(ctx, eventstore.AppendInput{
-			EventType: ev.EventType, ActorUserID: actorPtr, IdempotencyKey: key, Payload: payload,
-		})
-		if err != nil {
-			result.Failed++
-			result.Results = append(result.Results, map[string]interface{}{
-				"client_id": ev.ClientID, "error": err.Error(), "status": "failed",
-			})
-			continue
-		}
-		result.Accepted++
-		result.Results = append(result.Results, map[string]interface{}{
-			"client_id": ev.ClientID, "event_id": event.ID, "status": "accepted",
-		})
-		// Ack event
-		_, _ = s.eventStore.Append(ctx, eventstore.AppendInput{
-			EventType: eventstore.EventClientSyncAck, ActorUserID: actorPtr,
-			IdempotencyKey: fmt.Sprintf("sync-ack-%s", event.ID),
-			Payload:        map[string]interface{}{"event_id": event.ID, "client_id": ev.ClientID, "shop_id": shopID},
-		})
+		result.Results = append(result.Results, map[string]interface{}{"client_id": ev.ClientID, "event_id": event.ID, "status": status})
 	}
 	return result, nil
 }

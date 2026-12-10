@@ -24,6 +24,7 @@ export type PendingAction = {
   createdAt: string;
   retries: number;
   lastError?: string;
+  status?: 'pending' | 'needs_review';
 };
 
 const QUEUE_KEY = STORAGE_KEYS.OFFLINE_QUEUE || 'restflow_offline_queue';
@@ -76,13 +77,52 @@ export class QueueManager {
   static async getQueue(scope?: QueueScope): Promise<PendingAction[]> {
     const resolvedScope = await this.resolveScope(scope);
     if (!resolvedScope) return [];
+    const data = await AsyncStorage.getItem(this.queueStorageKey(resolvedScope));
+    if (!data) return [];
+    let parsed: unknown;
     try {
-      const data = await AsyncStorage.getItem(this.queueStorageKey(resolvedScope));
-      return data ? JSON.parse(data) : [];
+      parsed = JSON.parse(data);
     } catch (error) {
-      console.error('Failed to load offline queue', error);
-      return [];
+      // Never turn corrupted persisted data into an empty queue: that would
+      // make unsynchronized sales appear to have disappeared.
+      throw new Error(`Offline queue is unreadable; original storage was preserved (${String(error)})`);
     }
+    if (!Array.isArray(parsed)) {
+      throw new Error('Offline queue has an invalid structure; original storage was preserved');
+    }
+    return parsed.map((entry, index) => {
+      if (!entry || typeof entry !== 'object') {
+        return {
+          id: `corrupt-${index}`,
+          module: 'pos' as OfflineModule,
+          endpoint: '',
+          method: 'POST' as const,
+          payload: { preserved_unparsed_entry: entry },
+          createdAt: new Date(0).toISOString(),
+          retries: 0,
+          status: 'needs_review' as const,
+          lastError: 'Stored queue entry is malformed; recover it manually before clearing storage',
+        };
+      }
+      const action = entry as Partial<PendingAction>;
+      if (typeof action.id !== 'string' || typeof action.endpoint !== 'string' ||
+          !['POST', 'PUT', 'PATCH'].includes(String(action.method)) ||
+          !action.payload || typeof action.payload !== 'object' || Array.isArray(action.payload)) {
+        return {
+          ...(entry as Record<string, unknown>),
+          id: typeof action.id === 'string' ? action.id : `corrupt-${index}`,
+          module: (action.module || 'pos') as OfflineModule,
+          endpoint: typeof action.endpoint === 'string' ? action.endpoint : '',
+          method: ['POST', 'PUT', 'PATCH'].includes(String(action.method)) ? action.method as PendingAction['method'] : 'POST',
+          payload: action.payload && typeof action.payload === 'object' ? action.payload as Record<string, unknown> : { preserved_malformed_payload: action.payload },
+          createdAt: typeof action.createdAt === 'string' ? action.createdAt : new Date(0).toISOString(),
+          retries: Number.isInteger(action.retries) && Number(action.retries) >= 0 ? Number(action.retries) : 0,
+          status: 'needs_review' as const,
+          lastError: 'Stored queue entry is malformed; operator review required',
+        } as PendingAction;
+      }
+      return { ...action, status: action.status === 'needs_review' ? 'needs_review' : 'pending' } as PendingAction;
+    });
   }
 
   static async saveQueue(queue: PendingAction[], scope?: QueueScope): Promise<void> {
@@ -146,11 +186,16 @@ export class QueueManager {
       return existing;
     }
 
+    const id = `offline-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
     const newAction: PendingAction = {
       ...action,
-      id: `offline-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
+      id,
+      // Persist a stable idempotency key with the outbox record even when
+      // callers did not provide one. Every retry reuses this exact key.
+      idempotencyKey: action.idempotencyKey || id,
       createdAt: new Date().toISOString(),
       retries: 0,
+      status: 'pending',
     };
 
     queue.push(newAction);
@@ -179,6 +224,23 @@ export class QueueManager {
     await this.saveQueue(updated, resolvedScope);
   }
 
+  static async markNeedsReview(id: string, errorMessage: string, scope?: QueueScope): Promise<void> {
+    await this.updateAction(id, { status: 'needs_review', lastError: errorMessage }, scope);
+  }
+
+  static async retryNeedsReview(id: string, scope?: QueueScope): Promise<boolean> {
+    const resolvedScope = await this.resolveScope(scope);
+    if (!resolvedScope) return false;
+    const queue = await this.getQueue(resolvedScope);
+    const item = queue.find((entry) => entry.id === id);
+    if (!item || item.status !== 'needs_review') return false;
+    item.status = 'pending';
+    item.lastError = undefined;
+    item.retries = 0;
+    await this.saveQueue(queue, resolvedScope);
+    return true;
+  }
+
   /**
    * Increment retry count. After MAX_RETRIES, move to dead-letter queue
    * instead of silently dropping (so failures remain inspectable).
@@ -199,11 +261,16 @@ export class QueueManager {
 
     if (item.retries >= MAX_RETRIES) {
       const remaining = queue.filter((q) => q.id !== id);
-      await this.saveQueue(remaining, resolvedScope);
 
+      // Copy to the dead-letter store first. AsyncStorage has no cross-key
+      // transaction: copy-first can temporarily duplicate an item after a
+      // crash, but remove-first could permanently lose an unsynced operation.
       const dead = await this.getDeadLetter(resolvedScope);
-      dead.push({ ...item });
-      await this.saveDeadLetter(dead, resolvedScope);
+      if (!dead.some((entry) => entry.id === item.id)) {
+        dead.push({ ...item, status: 'needs_review' });
+        await this.saveDeadLetter(dead, resolvedScope);
+      }
+      await this.saveQueue(remaining, resolvedScope);
 
       console.warn(
         `Moved offline action to dead-letter after ${MAX_RETRIES} retries:`,

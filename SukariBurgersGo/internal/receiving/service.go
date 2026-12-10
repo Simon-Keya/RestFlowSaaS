@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"github.com/restflow/api-go/internal/tenant"
+	"github.com/restflow/api-go/internal/tenantdb"
 	"time"
 
 	"github.com/google/uuid"
@@ -99,7 +100,7 @@ func (s *Service) Receive(ctx context.Context, in ReceiveInput) (*ReceiveResult,
 	}
 
 	// Use advisory lock for the shop during receive
-	tx, err := s.pool.Begin(ctx)
+	tx, err := tenantdb.Begin(ctx, s.pool)
 	if err != nil {
 		return nil, fmt.Errorf("begin tx: %w", err)
 	}
@@ -188,7 +189,7 @@ func (s *Service) ListRecent(ctx context.Context, shopID string, limit int) ([]m
 	if limit <= 0 {
 		limit = 50
 	}
-	rows, err := s.pool.Query(ctx, `
+	rows, err := tenantdb.Query(ctx, s.pool, `
 		SELECT id, event_type, item_id, quantity, total_cost::text, batch_number, created_at,
 		       COALESCE(payload::text, '{}')
 		FROM "Event"
@@ -226,7 +227,7 @@ func (s *Service) ensureItemExists(ctx context.Context, itemID, itemName, units,
 		return apperrors.BadRequest("item_id is required")
 	}
 	var existingUnit string
-	err := s.pool.QueryRow(ctx, `SELECT unit FROM "Item" WHERE item_id = $1`, itemID).Scan(&existingUnit)
+	err := tenantdb.QueryRow(ctx, s.pool, `SELECT unit FROM "Item" WHERE item_id = $1`, itemID).Scan(&existingUnit)
 	if err == nil {
 		if units != "" && existingUnit != "" && existingUnit != units {
 			return apperrors.Conflict("Shared catalogue SKU uses a different unit; use a distinct SKU or correct the catalogue")
@@ -248,7 +249,7 @@ func (s *Service) ensureItemExists(ctx context.Context, itemID, itemName, units,
 	id := uuid.New().String()
 	now := time.Now().UTC()
 	// Shop-specific reorder_point and min_stock are seeded on InventoryProjection, not the shared Item catalogue.
-	_, err = s.pool.Exec(ctx, `
+	_, err = tenantdb.Exec(ctx, s.pool, `
 		INSERT INTO "Item" (id, item_id, name, unit, category, min_stock, reorder_point, created_at, updated_at)
 		VALUES ($1, $2, $3, $4, $5, 0, 0, $6, $6)
 		ON CONFLICT (item_id) DO NOTHING`,
@@ -257,7 +258,7 @@ func (s *Service) ensureItemExists(ctx context.Context, itemID, itemName, units,
 		return fmt.Errorf("create item: %w", err)
 	}
 	var storedUnit string
-	if err := s.pool.QueryRow(ctx, `SELECT unit FROM "Item" WHERE item_id = $1`, itemID).Scan(&storedUnit); err != nil {
+	if err := tenantdb.QueryRow(ctx, s.pool, `SELECT unit FROM "Item" WHERE item_id = $1`, itemID).Scan(&storedUnit); err != nil {
 		return fmt.Errorf("verify item catalogue unit: %w", err)
 	}
 	if units != "" && storedUnit != "" && storedUnit != units {

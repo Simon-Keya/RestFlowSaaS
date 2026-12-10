@@ -34,17 +34,9 @@ func TestRequireJobShopIDRejectsConflictingPayloadScope(t *testing.T) {
 	}
 }
 
-func TestRequireJobShopIDUsesExplicitPayloadScopeWhenColumnAbsent(t *testing.T) {
-	got, err := requireJobShopID(&Job{
-		Type: TypeReportExport,
-		Payload: map[string]interface{}{
-			"shop_id": "shop-789",
-		},
-	})
-	if err != nil {
-		t.Fatalf("unexpected error: %v", err)
-	}
-	if got != "shop-789" {
-		t.Fatalf("expected shop-789, got %q", got)
+func TestRequireJobShopIDRejectsPayloadOnlyScope(t *testing.T) {
+	_, err := requireJobShopID(&Job{Type: TypeReportExport, Payload: map[string]interface{}{"shop_id": "shop-789"}})
+	if err == nil {
+		t.Fatal("expected payload-only shop scope to be rejected")
 	}
 }

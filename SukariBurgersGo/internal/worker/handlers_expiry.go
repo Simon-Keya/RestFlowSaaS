@@ -7,8 +7,10 @@ import (
 	"log/slog"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/restflow/api-go/internal/eventstore"
+	"github.com/restflow/api-go/internal/tenantdb"
 	"github.com/restflow/api-go/pkg/money"
 )
 
@@ -24,7 +26,7 @@ func NewExpiryHandler(pool *pgxpool.Pool, es *eventstore.Store, log *slog.Logger
 }
 
 func (h *ExpiryHandler) Run(ctx context.Context, job *Job, jobs *Store) error {
-	shopID, err := requireJobShopID(job)
+	ctx, shopID, err := withJobTenantScope(ctx, h.pool, job)
 	if err != nil {
 		return fmt.Errorf("resolve worker tenant scope: %w", err)
 	}
@@ -32,31 +34,35 @@ func (h *ExpiryHandler) Run(ctx context.Context, job *Job, jobs *Store) error {
 	today = time.Date(today.Year(), today.Month(), today.Day(), 0, 0, 0, 0, time.UTC)
 	nearThreshold := today.AddDate(0, 0, 7)
 
-	rows, err := h.pool.Query(ctx, `
-		SELECT id, item_id, batch_number, expiry_date, quantity, unit_cost::text, total_cost::text, payload
-		FROM "Event"
-		WHERE shop_id = $1
-		  AND event_type IN ('received','finished_good_added','production_finished')
-		  AND expiry_date IS NOT NULL
-		  AND expiry_date <= $2
-		ORDER BY expiry_date ASC
-		LIMIT 2000`, shopID, nearThreshold)
+	var candidates []expiryCandidate
+	err = tenantdb.WithTenantTx(ctx, h.pool, pgx.TxOptions{}, func(txctx context.Context, tx pgx.Tx) error {
+		rows, queryErr := tx.Query(txctx, `
+			SELECT id, item_id, batch_number, expiry_date, quantity, unit_cost::text, total_cost::text, payload
+			FROM "Event" WHERE shop_id = $1
+			AND event_type IN ('received','finished_good_added','production_finished')
+			AND expiry_date IS NOT NULL AND expiry_date <= $2
+			ORDER BY expiry_date ASC LIMIT 2000`, shopID, nearThreshold)
+		if queryErr != nil {
+			return queryErr
+		}
+		defer rows.Close()
+		for rows.Next() {
+			var c expiryCandidate
+			if scanErr := rows.Scan(&c.id, &c.itemID, &c.batchNum, &c.expiry, &c.qty, &c.unitCost, &c.totalCost, &c.payload); scanErr != nil {
+				return scanErr
+			}
+			candidates = append(candidates, c)
+		}
+		return rows.Err()
+	})
 	if err != nil {
 		return fmt.Errorf("expiry candidates: %w", err)
 	}
-	defer rows.Close()
 
 	processed, expired, alerts := 0, 0, 0
-	for rows.Next() {
-		var id string
-		var itemID, batchNum *string
-		var expiry *time.Time
-		var qty *float64
-		var unitCostStr, totalCostStr *string
-		var payload []byte
-		if err := rows.Scan(&id, &itemID, &batchNum, &expiry, &qty, &unitCostStr, &totalCostStr, &payload); err != nil {
-			continue
-		}
+	for _, candidate := range candidates {
+		id, itemID, batchNum, expiry, qty := candidate.id, candidate.itemID, candidate.batchNum, candidate.expiry, candidate.qty
+		unitCostStr, totalCostStr, payload := candidate.unitCost, candidate.totalCost, candidate.payload
 		processed++
 		if expiry == nil {
 			continue
@@ -144,11 +150,12 @@ func (h *ExpiryHandler) Run(ctx context.Context, job *Job, jobs *Store) error {
 
 		if daysLeft <= 7 {
 			alerts++
-			_, _ = h.pool.Exec(ctx, `
-				UPDATE "InventoryProjection"
+			_ = tenantdb.WithTenantTx(ctx, h.pool, pgx.TxOptions{}, func(txctx context.Context, tx pgx.Tx) error {
+				_, updateErr := tx.Exec(txctx, `UPDATE "InventoryProjection"
 				SET days_to_expiry_min = $1, next_expiry_date = $2, updated_at = $3
-				WHERE shop_id = $4 AND item_id = $5`,
-				daysLeft, expiry, time.Now().UTC(), shopID, item)
+				WHERE shop_id = $4 AND item_id = $5`, daysLeft, expiry, time.Now().UTC(), shopID, item)
+				return updateErr
+			})
 		}
 	}
 
@@ -175,4 +182,13 @@ func asFloatMap(p map[string]interface{}, keys ...string) float64 {
 		}
 	}
 	return 0
+}
+
+type expiryCandidate struct {
+	id                  string
+	itemID, batchNum    *string
+	expiry              *time.Time
+	qty                 *float64
+	unitCost, totalCost *string
+	payload             []byte
 }

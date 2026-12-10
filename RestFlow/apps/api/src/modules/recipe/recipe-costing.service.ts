@@ -1,4 +1,8 @@
-import { Injectable, Logger } from '@nestjs/common';
+import { ForbiddenException, Injectable, Logger } from '@nestjs/common';
+import { AsyncLocalStorage } from 'node:async_hooks';
+import { Prisma } from '@prisma/client';
+import { TenantScopeContext } from '../../common/database/tenant-scope-context';
+import { withTenantDatabaseScope } from '../../common/database/tenant-transaction';
 import { PrismaService } from '../../../prisma/prisma.service';
 import { UnitConversionService } from '../../common/units/unit-conversion.service';
 
@@ -45,6 +49,21 @@ function roundMoney(n: number): number {
 @Injectable()
 export class RecipeCostingService {
   private readonly logger = new Logger(RecipeCostingService.name);
+  private readonly tenantTx = new AsyncLocalStorage<Prisma.TransactionClient>();
+
+  private get db(): Prisma.TransactionClient | PrismaService {
+    return this.tenantTx.getStore() ?? this.prisma;
+  }
+
+  private withShopScope<T>(shopId: string, work: () => Promise<T>): Promise<T> {
+    const scope = TenantScopeContext.get();
+    if (!scope || scope.shopId !== shopId) {
+      throw new ForbiddenException('Trusted tenant scope is required for recipe costing');
+    }
+    const current = this.tenantTx.getStore();
+    if (current) return work();
+    return withTenantDatabaseScope(this.prisma, scope, (tx) => this.tenantTx.run(tx, work));
+  }
 
   constructor(
     private readonly prisma: PrismaService,
@@ -52,6 +71,14 @@ export class RecipeCostingService {
   ) {}
 
   async computeBatchCost(
+    shopId: string,
+    lines: CostLineInput[],
+    yieldQuantity: number,
+  ): Promise<RecipeCostResult> {
+    return this.withShopScope(shopId, () => this.computeBatchCostScoped(shopId, lines, yieldQuantity));
+  }
+
+  private async computeBatchCostScoped(
     shopId: string,
     lines: CostLineInput[],
     yieldQuantity: number,
@@ -64,7 +91,7 @@ export class RecipeCostingService {
       const qty = Number(line.quantity);
       if (!Number.isFinite(qty) || qty <= 0) continue;
 
-      const item = await this.prisma.item.findFirst({
+      const item = await this.db.item.findFirst({
         where: {
           OR: [{ item_id: line.itemId }, { id: line.itemId }],
         },
@@ -133,10 +160,14 @@ export class RecipeCostingService {
   }
 
   async getItemUnitCost(shopId: string, itemId: string): Promise<number> {
+    return this.withShopScope(shopId, () => this.getItemUnitCostScoped(shopId, itemId));
+  }
+
+  private async getItemUnitCostScoped(shopId: string, itemId: string): Promise<number> {
     const id = String(itemId || '').trim();
     if (!id) return 0;
 
-    const inv = await this.prisma.inventoryProjection.findUnique({
+    const inv = await this.db.inventoryProjection.findUnique({
       where: {
         shop_id_item_id: { shop_id: shopId, item_id: id },
       },
@@ -150,7 +181,7 @@ export class RecipeCostingService {
       }
     }
 
-    const events = await this.prisma.event.findMany({
+    const events = await this.db.event.findMany({
       where: {
         shop_id: shopId,
         item_id: id,
@@ -186,13 +217,20 @@ export class RecipeCostingService {
     shopId: string,
     itemIds: string[],
   ): Promise<Map<string, number>> {
+    return this.withShopScope(shopId, () => this.getItemUnitCostsScoped(shopId, itemIds));
+  }
+
+  private async getItemUnitCostsScoped(
+    shopId: string,
+    itemIds: string[],
+  ): Promise<Map<string, number>> {
     const map = new Map<string, number>();
     const unique = [
       ...new Set(itemIds.map((x) => String(x).trim()).filter(Boolean)),
     ];
     if (unique.length === 0) return map;
 
-    const invRows = await this.prisma.inventoryProjection.findMany({
+    const invRows = await this.db.inventoryProjection.findMany({
       where: { shop_id: shopId, item_id: { in: unique } },
       select: {
         item_id: true,
@@ -211,7 +249,7 @@ export class RecipeCostingService {
     const missing = unique.filter((id) => !map.has(id) || (map.get(id) ?? 0) <= 0);
     if (missing.length === 0) return map;
 
-    const events = await this.prisma.event.findMany({
+    const events = await this.db.event.findMany({
       where: {
         shop_id: shopId,
         item_id: { in: missing },

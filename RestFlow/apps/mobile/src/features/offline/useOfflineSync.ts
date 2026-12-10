@@ -9,7 +9,7 @@ import { useOfflineStore } from './offlineStore';
  */
 export const useOfflineSync = () => {
   const { isFullyOnline } = useNetworkStatus();
-  const { syncNow, loadQueue, queue, isSyncing, lastSyncResult } =
+  const { syncNow, loadQueue, queue, isSyncing, lastSyncResult, retryNeedsReview } =
     useOfflineStore();
 
   const wasOffline = useRef(false);
@@ -35,6 +35,8 @@ export const useOfflineSync = () => {
 
   return {
     pendingCount: queue.length,
+    needsReviewCount: queue.filter((action) => action.status === 'needs_review').length,
+    retryNeedsReview,
     isSyncing,
     lastSyncResult,
     isOnline: isFullyOnline,

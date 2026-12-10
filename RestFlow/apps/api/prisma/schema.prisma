@@ -86,6 +86,8 @@ model Item {
 
   events               Event[]
   inventory            InventoryProjection[]
+  finishedGoodBatches  FinishedGoodBatch[]
+  finishedGoodMovements FinishedGoodMovement[]
   recipes              Recipe[]
   ingredients          RecipeIngredient[]    @relation("RawMaterial")
   recipeOutputs        RecipeOutput[]        @relation("RecipeOutputItem")
@@ -273,6 +275,48 @@ model InventoryBatch {
   @@index([shop_id, item_id, qty_remaining])
   @@index([batch_number])
   movements InventoryMovement[]
+}
+
+/// Physical finished-goods lots. Quantities are updated atomically with their source event.
+model FinishedGoodBatch {
+  id            String   @id @default(uuid())
+  shop_id       String
+  item_id       String
+  batch_number  String
+  qty_received  Float    @default(0)
+  qty_remaining Float    @default(0)
+  unit_cost     Decimal  @default(0) @db.Decimal(18, 6)
+  expiry_date   DateTime?
+  source_event_id String? @unique
+  created_at    DateTime @default(now())
+  updated_at    DateTime @updatedAt
+
+  item Item @relation(fields: [item_id], references: [item_id])
+  movements FinishedGoodMovement[]
+
+  @@unique([shop_id, item_id, batch_number])
+  @@index([shop_id, item_id, expiry_date, qty_remaining])
+}
+
+model FinishedGoodMovement {
+  id             String   @id @default(uuid())
+  shop_id        String
+  batch_id       String
+  item_id        String
+  movement_type  String
+  quantity       Float
+  unit_cost      Decimal  @default(0) @db.Decimal(18, 6)
+  reference_type String
+  reference_id   String
+  user_id        String?
+  idempotency_key String  @unique
+  created_at     DateTime @default(now())
+
+  batch FinishedGoodBatch @relation(fields: [batch_id], references: [id], onDelete: Restrict)
+  item  Item              @relation(fields: [item_id], references: [item_id], onDelete: Restrict)
+
+  @@index([shop_id, item_id, created_at])
+  @@index([batch_id, created_at])
 }
 
 /// Append-only physical stock movement ledger. Corrections are new rows, not edits.
@@ -644,6 +688,9 @@ model TenantSubscription {
   current_period_end   DateTime?
   cancel_at_period_end Boolean            @default(false)
   trial_ends_at        DateTime?
+  next_invoice_at      DateTime?
+  grace_ends_at        DateTime?
+  cancelled_at         DateTime?
   created_at           DateTime           @default(now())
   updated_at           DateTime           @updatedAt
 
@@ -656,20 +703,61 @@ model TenantSubscription {
 }
 
 model BillingInvoice {
-  id              String   @id @default(uuid())
-  subscription_id String
-  tenant_id       String
-  amount_cents    Int
-  currency        String   @default("KES")
-  status          String   // draft | open | paid | void | uncollectible
-  provider_ref    String?
-  period_start    DateTime?
-  period_end      DateTime?
-  paid_at         DateTime?
-  created_at      DateTime @default(now())
+  id                String   @id @default(uuid())
+  subscription_id   String
+  tenant_id         String
+  amount_cents      Int
+  currency          String   @default("KES")
+  status            String   // draft | open | paid | void | uncollectible
+  provider_ref      String?
+  stripe_invoice_id String?  @unique
+  invoice_number    String   @unique
+  period_start      DateTime?
+  period_end        DateTime?
+  due_at            DateTime?
+  attempt_count     Int      @default(0)
+  last_attempt_at   DateTime?
+  paid_at           DateTime?
+  created_at        DateTime @default(now())
 
   subscription TenantSubscription @relation(fields: [subscription_id], references: [id], onDelete: Cascade)
 
   @@index([tenant_id, status])
+  @@index([subscription_id, period_start])
   @@map("billing_invoices")
+}
+
+model BillingPaymentAllocation {
+  id              String   @id @default(uuid())
+  tenant_id       String
+  invoice_id      String
+  provider        String
+  provider_ref    String
+  amount_cents    Int
+  currency        String
+  status          String   @default("confirmed")
+  received_at     DateTime @default(now())
+  created_at      DateTime @default(now())
+
+  @@unique([provider, provider_ref])
+  @@index([tenant_id, invoice_id])
+  @@map("billing_payment_allocations")
+}
+
+model BillingWebhookEvent {
+  id              String   @id @default(uuid())
+  provider        String
+  provider_event_id String
+  event_type      String
+  tenant_id       String?
+  status          String   @default("received")
+  payload         Json
+  failure_reason  String?
+  received_at     DateTime @default(now())
+  processed_at    DateTime?
+
+  @@unique([provider, provider_event_id])
+  @@index([status, received_at])
+  @@index([tenant_id, received_at])
+  @@map("billing_webhook_events")
 }
