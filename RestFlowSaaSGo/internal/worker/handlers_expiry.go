@@ -150,9 +150,7 @@ func (h *ExpiryHandler) Run(ctx context.Context, job *Job, jobs *Store) error {
 	if err := jobs.UpdateProgress(ctx, job.ID, result); err != nil {
 		return fmt.Errorf("update expiry job progress: %w", err)
 	}
-	if err := jobs.MarkSucceeded(ctx, job.ID, result); err != nil {
-		return fmt.Errorf("mark expiry job succeeded: %w", err)
-	}
+
 	h.log.Info("expiry sweep done", "shop", shopID, "processed", processed, "expired", expired, "alerts", alerts)
 	return nil
 }
