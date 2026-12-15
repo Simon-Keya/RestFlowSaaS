@@ -17,6 +17,7 @@ type Config struct {
 	DatabaseURL        string
 	DirectURL          string
 	ControlDatabaseURL string
+	WorkerControlDatabaseURL string
 	JWT                JWTConfig
 	CORS               CORSConfig
 	MPesa              MPesaConfig
@@ -111,6 +112,7 @@ func Load() (*Config, error) {
 		DatabaseURL:        getEnv("DATABASE_URL", "postgresql://postgres:postgres@localhost:5432/restflow?sslmode=disable"),
 		DirectURL:          os.Getenv("DIRECT_URL"),
 		ControlDatabaseURL: strings.TrimSpace(os.Getenv("CONTROL_DATABASE_URL")),
+		WorkerControlDatabaseURL: strings.TrimSpace(os.Getenv("WORKER_CONTROL_DATABASE_URL")),
 		JWT: JWTConfig{
 			Secret:    jwtSecret,
 			ExpiresIn: expiresIn,
