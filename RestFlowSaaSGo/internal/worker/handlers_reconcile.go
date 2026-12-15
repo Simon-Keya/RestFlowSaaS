@@ -111,9 +111,7 @@ func (h *ReconcileHandler) Run(ctx context.Context, job *Job, jobs *Store) error
 	if err := jobs.UpdateProgress(ctx, job.ID, result); err != nil {
 		return fmt.Errorf("update reconcile job progress: %w", err)
 	}
-	if err := jobs.MarkSucceeded(ctx, job.ID, result); err != nil {
-		return fmt.Errorf("mark reconcile job succeeded: %w", err)
-	}
+
 	h.log.Info("reconcile job completed", "shop_id", shopID, "date", dateStr, "mismatches", mismatchCount, "backfilled", backfilled)
 	return nil
 }
