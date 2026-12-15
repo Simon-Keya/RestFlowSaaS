@@ -176,31 +176,31 @@ END
 $fn$;
 
 DO $grant$
-DECLARE f text;
 BEGIN
-  IF NOT EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname='restflow_control_plane') THEN
-    RAISE EXCEPTION 'required role restflow_control_plane is missing';
+  IF NOT EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname='restflow_worker_control') THEN
+    RAISE EXCEPTION 'required role restflow_worker_control is missing';
   END IF;
-  IF EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname='restflow_control_plane'
+  IF EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname='restflow_worker_control'
     AND (NOT rolcanlogin OR rolsuper OR rolcreatedb OR rolcreaterole OR rolinherit OR rolbypassrls)) THEN
-    RAISE EXCEPTION 'restflow_control_plane must be LOGIN NOINHERIT NOSUPERUSER NOCREATEDB NOCREATEROLE NOBYPASSRLS';
+    RAISE EXCEPTION 'restflow_worker_control must be LOGIN NOINHERIT NOSUPERUSER NOCREATEDB NOCREATEROLE NOBYPASSRLS';
   END IF;
-  REVOKE ALL ON public."BackgroundJob" FROM restflow_control_plane;
-  REVOKE ALL ON public."ReconcileMismatch" FROM restflow_control_plane;
-  REVOKE ALL ON public.shops FROM restflow_control_plane;
-  REVOKE ALL ON public.tenants FROM restflow_control_plane;
-  REVOKE ALL ON public.memberships FROM restflow_control_plane;
-  REVOKE ALL ON public.membership_shops FROM restflow_control_plane;
-  GRANT EXECUTE ON FUNCTION public.worker_check_schema() TO restflow_control_plane;
-  GRANT EXECUTE ON FUNCTION public.worker_resolve_job_tenant(text) TO restflow_control_plane;
-  GRANT EXECUTE ON FUNCTION public.worker_enqueue_job(text,text,text,jsonb,text) TO restflow_control_plane;
-  GRANT EXECUTE ON FUNCTION public.worker_claim_next_job() TO restflow_control_plane;
-  GRANT EXECUTE ON FUNCTION public.worker_get_job(text) TO restflow_control_plane;
-  GRANT EXECUTE ON FUNCTION public.worker_mark_running(text) TO restflow_control_plane;
-  GRANT EXECUTE ON FUNCTION public.worker_update_progress(text,jsonb) TO restflow_control_plane;
-  GRANT EXECUTE ON FUNCTION public.worker_mark_succeeded(text,jsonb) TO restflow_control_plane;
-  GRANT EXECUTE ON FUNCTION public.worker_mark_failed(text,text) TO restflow_control_plane;
-  GRANT EXECUTE ON FUNCTION public.worker_requeue_job(text) TO restflow_control_plane;
+  REVOKE ALL ON public."BackgroundJob" FROM restflow_worker_control;
+  REVOKE ALL ON public."ReconcileMismatch" FROM restflow_worker_control;
+  REVOKE ALL ON public.shops FROM restflow_worker_control;
+  REVOKE ALL ON public.tenants FROM restflow_worker_control;
+  REVOKE ALL ON public.memberships FROM restflow_worker_control;
+  REVOKE ALL ON public.membership_shops FROM restflow_worker_control;
+  GRANT USAGE ON SCHEMA public TO restflow_worker_control;
+  GRANT EXECUTE ON FUNCTION public.worker_check_schema() TO restflow_worker_control;
+  GRANT EXECUTE ON FUNCTION public.worker_resolve_job_tenant(text) TO restflow_worker_control;
+  GRANT EXECUTE ON FUNCTION public.worker_enqueue_job(text,text,text,jsonb,text) TO restflow_worker_control;
+  GRANT EXECUTE ON FUNCTION public.worker_claim_next_job() TO restflow_worker_control;
+  GRANT EXECUTE ON FUNCTION public.worker_get_job(text) TO restflow_worker_control;
+  GRANT EXECUTE ON FUNCTION public.worker_mark_running(text) TO restflow_worker_control;
+  GRANT EXECUTE ON FUNCTION public.worker_update_progress(text,jsonb) TO restflow_worker_control;
+  GRANT EXECUTE ON FUNCTION public.worker_mark_succeeded(text,jsonb) TO restflow_worker_control;
+  GRANT EXECUTE ON FUNCTION public.worker_mark_failed(text,text) TO restflow_worker_control;
+  GRANT EXECUTE ON FUNCTION public.worker_requeue_job(text) TO restflow_worker_control;
 END
 $grant$;
 
