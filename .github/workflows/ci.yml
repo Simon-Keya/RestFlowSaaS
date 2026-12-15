@@ -1,0 +1,113 @@
+name: RestFlow SaaS CI
+
+on:
+  push:
+    branches: [main, master, develop, "engineering/**"]
+  pull_request:
+  workflow_dispatch:
+
+concurrency:
+  group: restflow-ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+env:
+  NODE_VERSION: "20"
+  DATABASE_URL: postgresql://user:pass@localhost:5432/restflow
+  DIRECT_URL: postgresql://user:pass@localhost:5432/restflow
+
+jobs:
+  api:
+    name: NestJS API - Prisma, scope guard, tests and build
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: RestFlow/apps/api
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: npm
+          cache-dependency-path: RestFlow/apps/api/package-lock.json
+      - run: npm ci
+      - name: Prisma tenant-access non-regression guard
+        run: npm run check:prisma-scope-baseline
+      - name: Prisma schema validation
+        run: npx prisma validate
+      - name: Prisma client generation
+        run: npx prisma generate
+      - name: TypeScript build-config check
+        run: npx tsc -p tsconfig.build.json --noEmit
+      - name: Unit tests
+        run: npm test -- --passWithNoTests
+      - name: Production build
+        run: npm run build
+
+  web:
+    name: Next.js web - policy, types, lint and build
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: RestFlow/apps/web
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: npm
+          cache-dependency-path: RestFlow/apps/web/package-lock.json
+      - run: npm ci
+      - name: Offline queue endpoint policy
+        run: node scripts/check-offline-queue-policy.cjs
+      - run: npx tsc --noEmit
+      - run: npx eslint .
+      - name: Production build
+        run: npm run build
+        env:
+          NEXT_PUBLIC_API_URL: https://api.example.com
+
+  mobile:
+    name: Expo mobile - policy and typecheck
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: RestFlow/apps/mobile
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: npm
+          cache-dependency-path: RestFlow/apps/mobile/package-lock.json
+      - run: npm ci
+      - name: Offline queue endpoint policy
+        run: node scripts/check-offline-queue-policy.cjs
+      - run: npx tsc --noEmit
+
+  go:
+    name: Go API and worker - format, vet, unit, race and builds
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: RestFlowSaaSGo
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: RestFlowSaaSGo/go.mod
+          cache-dependency-path: RestFlowSaaSGo/go.sum
+      - name: Go formatting
+        run: test -z "$(gofmt -l .)"
+      - name: Static analysis
+        run: go vet ./...
+      - name: Unit and package tests
+        run: go test ./...
+      - name: Race detector
+        run: go test -race ./...
+      - name: Build API
+        run: go build -o /tmp/restflow-saas-api ./cmd/api
+      - name: Build worker
+        run: go build -o /tmp/restflow-saas-worker ./cmd/worker
