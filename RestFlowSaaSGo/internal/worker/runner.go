@@ -93,7 +93,6 @@ func (r *Runner) Loop(ctx context.Context) {
 		cancel()
 		if err != nil {
 			r.log.Error("job failed", "job_id", job.ID, "error", err)
-			_ = r.jobs.MarkFailed(ctx, job.ID, err.Error())
 		} else {
 			r.log.Info("job finished", "job_id", job.ID, "type", job.Type)
 		}
@@ -120,6 +119,7 @@ func (r *Runner) RunOne(ctx context.Context, jobID string) error {
 func (r *Runner) execute(ctx context.Context, job *Job) error {
 	tc, err := resolveJobTenantContext(ctx, r.controlPool, job)
 	if err != nil {
+		_ = r.jobs.MarkFailed(ctx, job.ID, err.Error())
 		return fmt.Errorf("resolve trusted job scope: %w", err)
 	}
 	scopedCtx := tenant.WithContext(ctx, tc)
@@ -127,11 +127,27 @@ func (r *Runner) execute(ctx context.Context, job *Job) error {
 		return r.executeScoped(txCtx, job)
 	})
 	if err != nil {
-		// Handler completion writes use the isolated control-plane pool. If the
-		// tenant transaction fails at commit, make the durable job state fail.
-		_ = r.jobs.MarkFailed(ctx, job.ID, err.Error())
+		// A failed tenant transaction must never leave the job marked successful.
+		if markErr := r.jobs.MarkFailed(ctx, job.ID, err.Error()); markErr != nil {
+			return fmt.Errorf("%w (also failed to persist failed job state: %v)", err, markErr)
+		}
+		job.Status = StatusFailed
 		return err
 	}
+
+	// Persist success only after the tenant transaction has committed.
+	result := job.Result
+	if result == nil {
+		result = job.Progress
+	}
+	if result == nil {
+		result = map[string]interface{}{}
+	}
+	if err := r.jobs.MarkSucceeded(ctx, job.ID, result); err != nil {
+		return fmt.Errorf("tenant work committed but success state could not be persisted: %w", err)
+	}
+	job.Status = StatusSucceeded
+	job.Result = result
 	return nil
 }
 

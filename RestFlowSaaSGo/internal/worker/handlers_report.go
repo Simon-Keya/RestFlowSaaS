@@ -168,5 +168,6 @@ func (h *ReportHandler) Run(ctx context.Context, job *Job, jobs *Store) error {
 		"to":          to,
 		"row_count":   rowCount,
 	}
+	job.Result = result
 	return nil
 }
