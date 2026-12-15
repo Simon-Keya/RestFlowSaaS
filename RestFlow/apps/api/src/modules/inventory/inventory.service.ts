@@ -1,8 +1,4 @@
 import { toMoneyNumber } from '../../common/utils/money.util';
-import { AsyncLocalStorage } from 'node:async_hooks';
-import { ForbiddenException } from '@nestjs/common';
-import { TenantScopeContext } from '../../common/database/tenant-scope-context';
-import { withTenantDatabaseScope } from '../../common/database/tenant-transaction';
 // apps/api/src/modules/inventory/inventory.service.ts
 import { BadRequestException, Injectable, Logger, Optional } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
@@ -89,20 +85,6 @@ export interface InventorySummaryStats {
 @Injectable()
 export class InventoryService {
   private readonly logger = new Logger(InventoryService.name);
-  private readonly tenantTx = new AsyncLocalStorage<Prisma.TransactionClient>();
-
-  /** All shop-facing reads/writes in this service share one trusted transaction. */
-  private get db(): Prisma.TransactionClient | PrismaService {
-    return this.tenantTx.getStore() ?? this.prisma;
-  }
-
-  private withShopScope<T>(shopId: string, work: () => Promise<T>): Promise<T> {
-    const scope = TenantScopeContext.get();
-    if (!scope || scope.shopId !== shopId) {
-      throw new ForbiddenException('Trusted tenant scope is required for inventory access');
-    }
-    return withTenantDatabaseScope(this.prisma, scope, (tx) => this.tenantTx.run(tx, work));
-  }
 
   constructor(
     private readonly prisma: PrismaService,
@@ -120,13 +102,8 @@ export class InventoryService {
   }
 
   async getSummary(shopId: string): Promise<InventorySummaryStats> {
-    const selected = this.requireShopId(shopId);
-    return this.withShopScope(selected, () => this.getSummaryInternal(selected));
-  }
-
-  private async getSummaryInternal(shopId: string): Promise<InventorySummaryStats> {
     shopId = this.requireShopId(shopId);
-    const rows = await this.db.inventoryProjection.findMany({
+    const rows = await this.prisma.inventoryProjection.findMany({
       where: { shop_id: shopId },
       include: {
         item: {
@@ -173,11 +150,11 @@ export class InventoryService {
 
     const todayStart = this.shopLocalDayStart(new Date());
     const inSevenDays = new Date(todayStart.getTime() + 8 * 86400000);
-    const expiredBatches = await this.db.inventoryBatch.findMany({
+    const expiredBatches = await this.prisma.inventoryBatch.findMany({
       where: { shop_id: shopId, qty_remaining: { gt: 0 }, expiry_date: { not: null, lt: todayStart } },
       select: { qty_remaining: true, unit_cost: true },
     });
-    const expiringBatches = await this.db.inventoryBatch.findMany({
+    const expiringBatches = await this.prisma.inventoryBatch.findMany({
       where: { shop_id: shopId, qty_remaining: { gt: 0 }, expiry_date: { gte: todayStart, lt: inSevenDays } },
       select: { id: true },
     });
@@ -199,11 +176,6 @@ export class InventoryService {
   }
 
   async getAllStock(options: StockListOptions): Promise<PaginatedStock> {
-    const selected = this.requireShopId(options.shopId);
-    return this.withShopScope(selected, () => this.getAllStockInternal({ ...options, shopId: selected }));
-  }
-
-  private async getAllStockInternal(options: StockListOptions): Promise<PaginatedStock> {
     const {
       shopId,
       page = 1,
@@ -282,7 +254,7 @@ export class InventoryService {
         ].includes(statusNorm));
 
     const [rows, totalRaw] = await Promise.all([
-      this.db.inventoryProjection.findMany({
+      this.prisma.inventoryProjection.findMany({
         where,
         include: {
           item: {
@@ -297,7 +269,7 @@ export class InventoryService {
         take: needsInMemory ? 500 : take,
         skip: needsInMemory ? 0 : skip,
       }),
-      this.db.inventoryProjection.count({ where }),
+      this.prisma.inventoryProjection.count({ where }),
     ]);
 
     let items = rows.map((s) => this.mapStockRow(s));
@@ -361,7 +333,7 @@ export class InventoryService {
     if (!items.length) return items;
     const todayStart = this.shopLocalDayStart(new Date());
     const itemIds = items.map((i) => i.item_id);
-    const batches = await this.db.inventoryBatch.findMany({
+    const batches = await this.prisma.inventoryBatch.findMany({
       where: {
         shop_id: shopId,
         item_id: { in: itemIds },
@@ -426,9 +398,9 @@ export class InventoryService {
     });
 
     if (healed.length) {
-      await Promise.all(
+      void Promise.all(
         healed.map((h) =>
-          this.db.inventoryProjection
+          this.prisma.inventoryProjection
             .update({
               where: {
                 shop_id_item_id: { shop_id: shopId, item_id: h.item_id },
@@ -437,7 +409,8 @@ export class InventoryService {
                 available_stock: h.qty,
                 total_value: h.value,
               },
-            }),
+            })
+            .catch(() => undefined),
         ),
       );
     }
@@ -452,16 +425,11 @@ export class InventoryService {
   }
 
   async getBatches(itemId: string, shopId: string) {
-    const selected = this.requireShopId(shopId);
-    return this.withShopScope(selected, () => this.getBatchesInternal(itemId, selected));
-  }
-
-  private async getBatchesInternal(itemId: string, shopId: string) {
     shopId = this.requireShopId(shopId);
-    const item = await this.db.item.findUnique({ where: { item_id: itemId }, select: { item_id: true, unit: true, name: true } });
+    const item = await this.prisma.item.findUnique({ where: { item_id: itemId }, select: { item_id: true, unit: true, name: true } });
     if (!item) return { success: true, item_id: itemId, unit: 'pcs', batches: [] };
     const todayStart = this.shopLocalDayStart(new Date());
-    const batches = await this.db.inventoryBatch.findMany({
+    const batches = await this.prisma.inventoryBatch.findMany({
       where: {
         shop_id: shopId,
         item_id: itemId,
@@ -475,15 +443,10 @@ export class InventoryService {
   }
 
   async getExpiryAlerts(shopId: string) {
-    const selected = this.requireShopId(shopId);
-    return this.withShopScope(selected, () => this.getExpiryAlertsInternal(selected));
-  }
-
-  private async getExpiryAlertsInternal(shopId: string) {
     shopId = this.requireShopId(shopId);
     const todayStart = this.shopLocalDayStart(new Date());
     const inSevenDays = new Date(todayStart.getTime() + 8 * 86400000);
-    const rows = await this.db.inventoryBatch.findMany({
+    const rows = await this.prisma.inventoryBatch.findMany({
       where: { shop_id: shopId, qty_remaining: { gt: 0 }, expiry_date: { not: null, lt: inSevenDays } },
       include: { item: { select: { name: true, unit: true } } },
       orderBy: [{ expiry_date: 'asc' }, { received_at: 'asc' }, { id: 'asc' }],
@@ -500,13 +463,8 @@ export class InventoryService {
   }
 
   async getMovements(itemId: string, shopId: string, limit = 100) {
-    const selected = this.requireShopId(shopId);
-    return this.withShopScope(selected, () => this.getMovementsInternal(itemId, selected, limit));
-  }
-
-  private async getMovementsInternal(itemId: string, shopId: string, limit = 100) {
     shopId = this.requireShopId(shopId);
-    const movements = await this.db.inventoryMovement.findMany({
+    const movements = await this.prisma.inventoryMovement.findMany({
       where: { shop_id: shopId, item_id: itemId },
       orderBy: { created_at: 'desc' },
       take: Math.min(500, Math.max(1, limit)),
@@ -514,14 +472,12 @@ export class InventoryService {
     return { success: true, shop_id: shopId, item_id: itemId, items: movements, count: movements.length };
   }
 
-  async getStockByItem(itemId: string, shopId: string): Promise<StockRow | null> {
-    const selected = this.requireShopId(shopId);
-    return this.withShopScope(selected, () => this.getStockByItemInternal(itemId, selected));
-  }
-
-  private async getStockByItemInternal(itemId: string, shopId: string): Promise<StockRow | null> {
+  async getStockByItem(
+    itemId: string,
+    shopId: string,
+  ): Promise<StockRow | null> {
     shopId = this.requireShopId(shopId);
-    const row = await this.db.inventoryProjection.findUnique({
+    const row = await this.prisma.inventoryProjection.findUnique({
       where: {
         shop_id_item_id: { shop_id: shopId, item_id: itemId },
       },
@@ -542,13 +498,8 @@ export class InventoryService {
   }
 
   async getAlerts(shopId: string): Promise<StockAlert[]> {
-    const selected = this.requireShopId(shopId);
-    return this.withShopScope(selected, () => this.getAlertsInternal(selected));
-  }
-
-  private async getAlertsInternal(shopId: string): Promise<StockAlert[]> {
     shopId = this.requireShopId(shopId);
-    const rows = await this.db.inventoryProjection.findMany({
+    const rows = await this.prisma.inventoryProjection.findMany({
       where: { shop_id: shopId },
       include: {
         item: {
@@ -591,13 +542,8 @@ export class InventoryService {
   }
 
   async getLowStockCandidates(shopId: string) {
-    const selected = this.requireShopId(shopId);
-    return this.withShopScope(selected, () => this.getLowStockCandidatesInternal(selected));
-  }
-
-  private async getLowStockCandidatesInternal(shopId: string) {
     shopId = this.requireShopId(shopId);
-    const rows = await this.db.inventoryProjection.findMany({
+    const rows = await this.prisma.inventoryProjection.findMany({
       where: { shop_id: shopId },
       include: {
         item: {
@@ -635,16 +581,14 @@ export class InventoryService {
       }));
   }
 
-  async updateStock(itemId: string, change: number, shopId: string, itemName?: string): Promise<StockRow> {
-    const selected = this.requireShopId(shopId);
-    const mapped = await this.withShopScope(selected, () => this.updateStockInternal(itemId, change, selected));
-    this.emitStock(mapped, itemName);
-    return mapped;
-  }
-
-  private async updateStockInternal(itemId: string, change: number, shopId: string): Promise<StockRow> {
+  async updateStock(
+    itemId: string,
+    change: number,
+    shopId: string,
+    itemName?: string,
+  ): Promise<StockRow> {
     shopId = this.requireShopId(shopId);
-    const updated = await this.db.inventoryProjection.upsert({
+    const updated = await this.prisma.inventoryProjection.upsert({
       where: {
         shop_id_item_id: { shop_id: shopId, item_id: itemId },
       },
@@ -671,6 +615,7 @@ export class InventoryService {
     });
 
     const mapped = this.mapStockRow(updated);
+    this.emitStock(mapped, itemName);
     return mapped;
   }
 
@@ -868,20 +813,11 @@ export class InventoryService {
     }>;
     count: number;
   }> {
-    const selected = this.requireShopId(opts.shopId);
-    return this.withShopScope(selected, () => this.suggestInternal({ ...opts, shopId: selected }));
-  }
-
-  private async suggestInternal(opts: { shopId: string; q?: string; limit?: number }): Promise<{
-    success: boolean;
-    items: Array<{ itemId: string; name: string; category: string; unit: string; availableStock: number; lastReceivedAt: string | null; avgUnitCost: number }>;
-    count: number;
-  }> {
     const shopId = this.requireShopId(opts.shopId);
     const q = String(opts.q ?? '').trim();
     const take = Math.min(Math.max(opts.limit ?? 10, 1), 20);
 
-    const rows = await this.db.inventoryProjection.findMany({
+    const rows = await this.prisma.inventoryProjection.findMany({
       where: {
         shop_id: shopId,
         ...(q

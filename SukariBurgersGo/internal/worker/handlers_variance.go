@@ -10,7 +10,6 @@ import (
 	"strconv"
 	"time"
 
-	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/restflow/api-go/internal/tenantdb"
 )
@@ -37,42 +36,61 @@ func tolerancePct() float64 {
 }
 
 func (h *VarianceConsumptionHandler) Run(ctx context.Context, job *Job, jobs *Store) error {
-	ctx, shopID, err := withJobTenantScope(ctx, h.pool, job)
+	shopID, err := requireJobShopID(job)
 	if err != nil {
 		return fmt.Errorf("resolve worker tenant scope: %w", err)
+	}
+	if !tenantdb.HasTenantTx(ctx) {
+		return fmt.Errorf("tenant-scoped worker execution requires an active tenant transaction")
 	}
 	from := job.PayloadString("from", time.Now().UTC().AddDate(0, 0, -30).Format("2006-01-02"))
 	to := job.PayloadString("to", time.Now().UTC().Format("2006-01-02"))
 	scope := job.PayloadString("scope", "both") // variance | consumption | both
+	if scope != "variance" && scope != "consumption" && scope != "both" {
+		return fmt.Errorf("unsupported variance/consumption scope %q", scope)
+	}
+	if _, err := time.Parse("2006-01-02", from); err != nil {
+		return fmt.Errorf("invalid start date: %w", err)
+	}
+	if _, err := time.Parse("2006-01-02", to); err != nil {
+		return fmt.Errorf("invalid end date: %w", err)
+	}
+	if from > to {
+		return fmt.Errorf("start date must not be after end date")
+	}
 
 	tol := tolerancePct()
 	flagged := 0
 	updated := 0
 
 	if scope == "variance" || scope == "both" {
+		rows, err := tenantdb.ExecutorFor(ctx, h.pool).Query(ctx, `
+			SELECT id, batch_id, expected_qty, actual_qty, COALESCE(value_affected,0)
+			FROM "VarianceBatch"
+			WHERE shop_id = $1
+			  AND created_at::date >= $2::date AND created_at::date <= $3::date
+		`, shopID, from, to)
+		if err != nil {
+			return fmt.Errorf("list variance batches: %w", err)
+		}
 		type row struct {
 			id, batchID   string
 			exp, act, val float64
 		}
 		var list []row
-		err := tenantdb.WithTenantTx(ctx, h.pool, pgx.TxOptions{}, func(txctx context.Context, tx pgx.Tx) error {
-			rows, queryErr := tx.Query(txctx, `SELECT id, batch_id, expected_qty, actual_qty, COALESCE(value_affected,0) FROM "VarianceBatch" WHERE shop_id = $1 AND created_at::date >= $2::date AND created_at::date <= $3::date`, shopID, from, to)
-			if queryErr != nil {
-				return queryErr
+		for rows.Next() {
+			var r row
+			if err := rows.Scan(&r.id, &r.batchID, &r.exp, &r.act, &r.val); err != nil {
+				rows.Close()
+				return fmt.Errorf("scan variance batch: %w", err)
 			}
-			defer rows.Close()
-			for rows.Next() {
-				var r row
-				if scanErr := rows.Scan(&r.id, &r.batchID, &r.exp, &r.act, &r.val); scanErr != nil {
-					return scanErr
-				}
-				list = append(list, r)
-			}
-			return rows.Err()
-		})
-		if err != nil {
-			return fmt.Errorf("list variance batches: %w", err)
+			list = append(list, r)
 		}
+		if err := rows.Err(); err != nil {
+			rows.Close()
+			return fmt.Errorf("iterate variance batches: %w", err)
+		}
+		rows.Close()
 
 		for i, r := range list {
 			vq := r.act - r.exp
@@ -81,22 +99,24 @@ func (h *VarianceConsumptionHandler) Run(ctx context.Context, job *Job, jobs *St
 				vp = (vq / r.exp) * 100
 			}
 			isFlagged := math.Abs(vp) > tol
-			err := tenantdb.WithTenantTx(ctx, h.pool, pgx.TxOptions{}, func(txctx context.Context, tx pgx.Tx) error {
-				_, updateErr := tx.Exec(txctx, `UPDATE "VarianceBatch" SET variance_qty = $1, variance_pct = $2, flagged = $3, updated_at = NOW() WHERE id = $4 AND shop_id = $5`, vq, vp, isFlagged, r.id, shopID)
-				return updateErr
-			})
+			_, err := tenantdb.ExecutorFor(ctx, h.pool).Exec(ctx, `
+				UPDATE "VarianceBatch"
+				SET variance_qty = $1, variance_pct = $2, flagged = $3, updated_at = NOW()
+				WHERE id = $4
+			`, vq, vp, isFlagged, r.id)
 			if err != nil {
-				h.log.Warn("variance update", "batch", r.batchID, "error", err)
-				continue
+				return fmt.Errorf("update variance batch %s: %w", r.batchID, err)
 			}
 			updated++
 			if isFlagged {
 				flagged++
 			}
 			if i%25 == 0 {
-				_ = jobs.UpdateProgress(ctx, job.ID, map[string]interface{}{
+				if err := jobs.UpdateProgress(ctx, job.ID, map[string]interface{}{
 					"scope": "variance", "updated": updated, "flagged": flagged, "index": i,
-				})
+				}); err != nil {
+					return fmt.Errorf("update variance job progress: %w", err)
+				}
 			}
 		}
 	}
@@ -104,56 +124,62 @@ func (h *VarianceConsumptionHandler) Run(ctx context.Context, job *Job, jobs *St
 	consumptionRows := 0
 	if scope == "consumption" || scope == "both" {
 		// Aggregate stock_deductions from pos_sale payloads in range (true usage, not revenue proxy)
+		rows, err := tenantdb.ExecutorFor(ctx, h.pool).Query(ctx, `
+			SELECT payload::text FROM "Event"
+			WHERE shop_id = $1 AND event_type = 'pos_sale'
+			  AND created_at::date >= $2::date AND created_at::date <= $3::date
+		`, shopID, from, to)
+		if err != nil {
+			return err
+		}
 		usage := map[string]float64{}
-		err := tenantdb.WithTenantTx(ctx, h.pool, pgx.TxOptions{}, func(txctx context.Context, tx pgx.Tx) error {
-			rows, queryErr := tx.Query(txctx, `SELECT payload::text FROM "Event" WHERE shop_id = $1 AND event_type = 'pos_sale' AND created_at::date >= $2::date AND created_at::date <= $3::date`, shopID, from, to)
-			if queryErr != nil {
-				return queryErr
+		for rows.Next() {
+			var payloadStr string
+			if err := rows.Scan(&payloadStr); err != nil {
+				rows.Close()
+				return fmt.Errorf("scan POS event payload: %w", err)
 			}
-			defer rows.Close()
-			for rows.Next() {
-				var payloadStr string
-				if scanErr := rows.Scan(&payloadStr); scanErr != nil {
-					return scanErr
-				}
-				var p map[string]interface{}
-				if json.Unmarshal([]byte(payloadStr), &p) != nil {
-					continue
-				}
-				raw, ok := p["stock_deductions"].([]interface{})
+			var p map[string]interface{}
+			if err := json.Unmarshal([]byte(payloadStr), &p); err != nil {
+				rows.Close()
+				return fmt.Errorf("decode POS event payload: %w", err)
+			}
+			raw, ok := p["stock_deductions"].([]interface{})
+			if !ok {
+				continue
+			}
+			for _, entry := range raw {
+				m, ok := entry.(map[string]interface{})
 				if !ok {
 					continue
 				}
-				for _, entry := range raw {
-					m, ok := entry.(map[string]interface{})
-					if !ok {
-						continue
-					}
-					id, _ := m["item_id"].(string)
-					if id == "" {
-						id, _ = m["itemId"].(string)
-					}
-					qty := 0.0
-					switch v := m["quantity"].(type) {
-					case float64:
-						qty = v
-					}
-					if id != "" && qty > 0 {
-						usage[id] += qty
-						consumptionRows++
-					}
+				id, _ := m["item_id"].(string)
+				if id == "" {
+					id, _ = m["itemId"].(string)
+				}
+				qty := 0.0
+				switch v := m["quantity"].(type) {
+				case float64:
+					qty = v
+				}
+				if id != "" && qty > 0 {
+					usage[id] += qty
+					consumptionRows++
 				}
 			}
-			return rows.Err()
-		})
-		if err != nil {
-			return fmt.Errorf("aggregate consumption: %w", err)
 		}
+		if err := rows.Err(); err != nil {
+			rows.Close()
+			return fmt.Errorf("iterate POS event payloads: %w", err)
+		}
+		rows.Close()
 
 		// Store summary in job result (v1 — no dedicated ConsumptionProjection table required)
-		_ = jobs.UpdateProgress(ctx, job.ID, map[string]interface{}{
+		if err := jobs.UpdateProgress(ctx, job.ID, map[string]interface{}{
 			"scope": "consumption", "sku_count": len(usage), "deduction_lines": consumptionRows,
-		})
+		}); err != nil {
+			return fmt.Errorf("update consumption job progress: %w", err)
+		}
 		return jobs.MarkSucceeded(ctx, job.ID, map[string]interface{}{
 			"shop_id": shopID, "from": from, "to": to, "scope": scope,
 			"variance_updated": updated, "variance_flagged": flagged,

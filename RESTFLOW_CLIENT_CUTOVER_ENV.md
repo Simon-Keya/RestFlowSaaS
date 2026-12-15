@@ -29,30 +29,6 @@ EXPO_PUBLIC_USE_GO_POS=true
 
 Use the same intended API architecture as the web application. Do not ship mobile builds until authentication, tenant selection, offline replay, and API parity are verified.
 
-
-## NestJS API
-
-```bash
-DATABASE_URL=postgresql://<user>:<password>@<host>:5432/<database>
-JWT_SECRET=<strong-random-secret>
-PORT=3000
-CORS_ORIGIN=https://YOUR-WEB.example.com
-BASE_URL=https://YOUR-API.example.com
-BILLING_RETURN_URL=https://YOUR-WEB.example.com/org/billing
-STRIPE_SECRET_KEY=<Stripe-secret-key>
-STRIPE_WEBHOOK_SECRET=<Stripe-webhook-signing-secret>
-MPESA_ENV=sandbox
-MPESA_CONSUMER_KEY=<Safaricom-consumer-key>
-MPESA_CONSUMER_SECRET=<Safaricom-consumer-secret>
-MPESA_SHORTCODE=<Safaricom-shortcode>
-MPESA_PASSKEY=<Safaricom-passkey>
-MPESA_CALLBACK_SECRET=<long-random-callback-secret>
-MPESA_CALLBACK_HMAC_SECRET=<optional-long-random-hmac-secret>
-MPESA_CALLBACK_URL=https://YOUR-API.example.com/payment/mpesa/callback?secret=<callback-secret>
-```
-
-Do not commit real values. Configure provider credentials in the hosting platform's secret manager. `BILLING_RETURN_URL` is the canonical trusted origin/path for Stripe customer portal returns; the API rejects a different origin. Keep `MPESA_ENV=sandbox` until Safaricom sandbox verification is complete.
-
 ## Go API
 
 ```bash

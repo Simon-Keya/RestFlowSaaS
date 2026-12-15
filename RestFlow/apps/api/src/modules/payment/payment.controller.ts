@@ -17,8 +17,6 @@ import { CurrentShop } from '../../common/decorators/current-shop.decorator';
 import { Public } from '../../common/decorators/public.decorator';
 import { Roles } from '../../common/decorators/roles.decorator';
 import { RolesGuard } from '../../common/guards/roles.guard';
-import { TenantDbScope } from '../../common/database/tenant-scope.decorator';
-import type { TenantDatabaseScope } from '../../common/database/tenant-transaction';
 import type { MpesaPaymentDto } from './dto/mpesa-payment.dto';
 import type { StripePaymentDto } from './dto/stripe-payment.dto';
 import { PaymentService } from './payment.service';
@@ -44,9 +42,8 @@ export class PaymentController {
     @CurrentShop() scopedShop: string,
     @Body() dto: MpesaPaymentDto,
     @CurrentUser() user: AuthenticatedUser,
-    @TenantDbScope() tenantScope: TenantDatabaseScope,
   ) {
-    return this.paymentService.initiateMpesaPayment(dto, user.id, scopedShop, tenantScope);
+    return this.paymentService.initiateMpesaPayment(dto, user.id, scopedShop);
   }
 
   @Post('stripe')
@@ -59,9 +56,8 @@ export class PaymentController {
     @CurrentShop() scopedShop: string,
     @Body() dto: StripePaymentDto,
     @CurrentUser() user: AuthenticatedUser,
-    @TenantDbScope() tenantScope: TenantDatabaseScope,
   ) {
-    return this.paymentService.createStripePaymentIntent(dto, user.id, scopedShop, tenantScope);
+    return this.paymentService.createStripePaymentIntent(dto, user.id, scopedShop);
   }
 
   /**

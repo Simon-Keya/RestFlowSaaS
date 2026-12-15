@@ -13,6 +13,8 @@ BEGIN;
 -- ---------------------------------------------------------------------------
 -- Tenant hierarchy tables
 -- ---------------------------------------------------------------------------
+ALTER TABLE IF EXISTS tenants ENABLE ROW LEVEL SECURITY;
+ALTER TABLE IF EXISTS tenants FORCE ROW LEVEL SECURITY;
 DROP POLICY IF EXISTS tenants_select_member ON tenants;
 CREATE POLICY tenants_select_member ON tenants
   FOR SELECT USING (
@@ -25,6 +27,8 @@ CREATE POLICY tenants_update_admin ON tenants
     AND upper(COALESCE(NULLIF(current_setting('app.role', true), ''), '')) IN ('OWNER', 'ADMIN')
   );
 
+ALTER TABLE IF EXISTS shops ENABLE ROW LEVEL SECURITY;
+ALTER TABLE IF EXISTS shops FORCE ROW LEVEL SECURITY;
 DROP POLICY IF EXISTS shops_tenant_isolation ON shops;
 CREATE POLICY shops_tenant_isolation ON shops
   FOR ALL USING (
@@ -34,6 +38,8 @@ CREATE POLICY shops_tenant_isolation ON shops
     tenant_id::text = NULLIF(current_setting('app.tenant_id', true), '')
   );
 
+ALTER TABLE IF EXISTS memberships ENABLE ROW LEVEL SECURITY;
+ALTER TABLE IF EXISTS memberships FORCE ROW LEVEL SECURITY;
 DROP POLICY IF EXISTS memberships_tenant_isolation ON memberships;
 CREATE POLICY memberships_tenant_isolation ON memberships
   FOR ALL USING (
@@ -43,6 +49,8 @@ CREATE POLICY memberships_tenant_isolation ON memberships
     tenant_id::text = NULLIF(current_setting('app.tenant_id', true), '')
   );
 
+ALTER TABLE IF EXISTS membership_shops ENABLE ROW LEVEL SECURITY;
+ALTER TABLE IF EXISTS membership_shops FORCE ROW LEVEL SECURITY;
 DROP POLICY IF EXISTS membership_shops_via_membership ON membership_shops;
 CREATE POLICY membership_shops_via_membership ON membership_shops
   FOR ALL USING (
@@ -76,6 +84,8 @@ BEGIN
   ]
   LOOP
     IF to_regclass(format('public.%I', t)) IS NOT NULL THEN
+      EXECUTE format('ALTER TABLE %I ENABLE ROW LEVEL SECURITY', t);
+      EXECUTE format('ALTER TABLE %I FORCE ROW LEVEL SECURITY', t);
       EXECUTE format('DROP POLICY IF EXISTS %I ON %I', t || '_shop_isolation', t);
       EXECUTE format(
         'CREATE POLICY %I ON %I FOR ALL USING (
@@ -96,6 +106,8 @@ BEGIN
     SELECT 1 FROM information_schema.columns
     WHERE table_schema = 'public' AND table_name = 'Recipe' AND column_name = 'shop_id'
   ) THEN
+    ALTER TABLE "Recipe" ENABLE ROW LEVEL SECURITY;
+    ALTER TABLE "Recipe" FORCE ROW LEVEL SECURITY;
     DROP POLICY IF EXISTS recipe_shop_isolation ON "Recipe";
     CREATE POLICY recipe_shop_isolation ON "Recipe"
       FOR ALL USING (shop_id = NULLIF(current_setting('app.shop_id', true), ''))

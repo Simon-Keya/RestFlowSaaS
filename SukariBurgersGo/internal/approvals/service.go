@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"github.com/restflow/api-go/internal/tenant"
-	"github.com/restflow/api-go/internal/tenantdb"
 	"strings"
 	"time"
 
@@ -38,7 +37,7 @@ func (s *Service) Pending(ctx context.Context, shopID string) ([]map[string]inte
 	if err != nil {
 		return nil, err
 	}
-	rows, err := tenantdb.Query(ctx, s.pool, `
+	rows, err := s.pool.Query(ctx, `
 		SELECT e.id, e.event_type, e.item_id, e.quantity, e.total_cost::text,
 		       e.created_at, e.payload, COALESCE(u.name, u.email, '')
 		FROM "Event" e
@@ -164,7 +163,7 @@ func (s *Service) History(ctx context.Context, shopID string, limit int) ([]map[
 	if limit <= 0 {
 		limit = 50
 	}
-	rows, err := tenantdb.Query(ctx, s.pool, `
+	rows, err := s.pool.Query(ctx, `
 		SELECT e.id, e.event_type, e.item_id, e.quantity, e.total_cost::text,
 		       e.created_at, e.updated_at, e.approved_by_id, e.payload,
 		       COALESCE(u.name, u.email, '')
@@ -224,7 +223,7 @@ func (s *Service) Decide(ctx context.Context, shopID, approvalID, actorUserID, d
 
 	var approvedBy *string
 	var payload []byte
-	err := tenantdb.QueryRow(ctx, s.pool, `
+	err := s.pool.QueryRow(ctx, `
 		SELECT approved_by_id, payload FROM "Event" WHERE id = $1 AND shop_id = $2`,
 		approvalID, shopID).Scan(&approvedBy, &payload)
 	if err != nil {
@@ -255,7 +254,7 @@ func (s *Service) Decide(ctx context.Context, shopID, approvalID, actorUserID, d
 		delete(p, "rejection_reason")
 	}
 	b, _ := json.Marshal(p)
-	_, err = tenantdb.Exec(ctx, s.pool, `
+	_, err = s.pool.Exec(ctx, `
 		UPDATE "Event" SET approved_by_id = $1, payload = $2::jsonb, updated_at = $3
 		WHERE id = $4 AND shop_id = $5`,
 		actorUserID, string(b), time.Now().UTC(), approvalID, shopID)

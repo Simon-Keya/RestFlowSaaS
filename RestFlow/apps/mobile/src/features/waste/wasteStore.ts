@@ -76,7 +76,7 @@ export const useWasteStore = create<WasteState>((set) => ({
       if (isNetworkError) {
         await useOfflineStore.getState().addAction({
           module: 'waste',
-          endpoint: '/waste',
+          endpoint: '/waste/record',
           method: 'POST',
           payload,
           idempotencyKey,

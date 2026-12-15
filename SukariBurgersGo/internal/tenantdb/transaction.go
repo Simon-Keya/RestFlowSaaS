@@ -12,6 +12,29 @@ import (
 	"github.com/restflow/api-go/internal/tenant"
 )
 
+type txContextKey struct{}
+
+// WithTxContext attaches the active transaction to a derived context.
+func WithTxContext(ctx context.Context, tx pgx.Tx) context.Context {
+	return context.WithValue(ctx, txContextKey{}, tx)
+}
+
+// ExecutorFor returns the active tenant transaction when present, otherwise pool.
+// Tenant-sensitive worker handlers must use this instead of bypassing the tx.
+func ExecutorFor(ctx context.Context, pool *pgxpool.Pool) Querier {
+	if tx, ok := ctx.Value(txContextKey{}).(pgx.Tx); ok && tx != nil {
+		return tx
+	}
+	return pool
+}
+
+// HasTenantTx reports whether the context is bound to the active tenant tx.
+// Tenant worker handlers must reject execution when this is false.
+func HasTenantTx(ctx context.Context) bool {
+	tx, ok := ctx.Value(txContextKey{}).(pgx.Tx)
+	return ok && tx != nil
+}
+
 // Settings are derived only from the validated server-side tenant context.
 // Never populate these values directly from request headers or request bodies.
 type Settings struct {
@@ -78,6 +101,7 @@ func WithTenantTx(
 		return fmt.Errorf("set tenant transaction context: %w", err)
 	}
 
+	ctx = WithTxContext(ctx, tx)
 	if err := fn(ctx, tx); err != nil {
 		return err
 	}

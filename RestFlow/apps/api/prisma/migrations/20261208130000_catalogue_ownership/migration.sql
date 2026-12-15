@@ -28,11 +28,15 @@ CREATE TABLE IF NOT EXISTS shop_item_configs (
 CREATE INDEX IF NOT EXISTS shop_item_configs_shop_avail_idx ON shop_item_configs (shop_id, is_available);
 
 -- RLS
+ALTER TABLE tenant_items ENABLE ROW LEVEL SECURITY;
+ALTER TABLE tenant_items FORCE ROW LEVEL SECURITY;
 DROP POLICY IF EXISTS tenant_items_isolation ON tenant_items;
 CREATE POLICY tenant_items_isolation ON tenant_items
   FOR ALL USING (tenant_id::text = NULLIF(current_setting('app.tenant_id', true), ''))
   WITH CHECK (tenant_id::text = NULLIF(current_setting('app.tenant_id', true), ''));
 
+ALTER TABLE shop_item_configs ENABLE ROW LEVEL SECURITY;
+ALTER TABLE shop_item_configs FORCE ROW LEVEL SECURITY;
 DROP POLICY IF EXISTS shop_item_configs_isolation ON shop_item_configs;
 CREATE POLICY shop_item_configs_isolation ON shop_item_configs
   FOR ALL USING (

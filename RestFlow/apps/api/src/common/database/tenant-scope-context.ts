@@ -1,27 +1,15 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
 import type { TenantDatabaseScope } from './tenant-transaction';
 
-type ScopeStore = { tenantScope?: TenantDatabaseScope };
-
-/**
- * Request-local trusted tenant scope. The store is created by middleware
- * before guards execute; only ShopScopeGuard or an explicitly trusted worker
- * bootstrap may populate it. AsyncLocalStorage prevents cross-request leakage.
- */
+/** Request/job-local trusted tenant scope. Never populate from unverified headers or payloads. */
 export class TenantScopeContext {
-  private static readonly storage = new AsyncLocalStorage<ScopeStore>();
+  private static readonly storage = new AsyncLocalStorage<TenantDatabaseScope>();
 
-  static run<T>(callback: () => T): T {
-    return this.storage.run({}, callback);
-  }
-
-  static set(scope: TenantDatabaseScope): void {
-    const store = this.storage.getStore();
-    if (!store) throw new Error('Tenant scope context middleware is not installed');
-    store.tenantScope = Object.freeze({ ...scope });
+  static run<T>(scope: TenantDatabaseScope, callback: () => T): T {
+    return this.storage.run(scope, callback);
   }
 
   static get(): TenantDatabaseScope | undefined {
-    return this.storage.getStore()?.tenantScope;
+    return this.storage.getStore();
   }
 }

@@ -63,17 +63,22 @@ VALUES (
 ) ON CONFLICT (code) DO NOTHING;
 
 -- RLS on subscription tables
+ALTER TABLE tenant_subscriptions ENABLE ROW LEVEL SECURITY;
+ALTER TABLE tenant_subscriptions FORCE ROW LEVEL SECURITY;
 DROP POLICY IF EXISTS tenant_subscriptions_isolation ON tenant_subscriptions;
 CREATE POLICY tenant_subscriptions_isolation ON tenant_subscriptions
   FOR ALL USING (tenant_id = NULLIF(current_setting('app.tenant_id', true), ''))
   WITH CHECK (tenant_id = NULLIF(current_setting('app.tenant_id', true), ''));
 
+ALTER TABLE billing_invoices ENABLE ROW LEVEL SECURITY;
+ALTER TABLE billing_invoices FORCE ROW LEVEL SECURITY;
 DROP POLICY IF EXISTS billing_invoices_isolation ON billing_invoices;
 CREATE POLICY billing_invoices_isolation ON billing_invoices
   FOR ALL USING (tenant_id = NULLIF(current_setting('app.tenant_id', true), ''))
   WITH CHECK (tenant_id = NULLIF(current_setting('app.tenant_id', true), ''));
 
 -- Plans are global reference (readable by authenticated app role without tenant setting)
+ALTER TABLE billing_plans ENABLE ROW LEVEL SECURITY;
 DROP POLICY IF EXISTS billing_plans_read ON billing_plans;
 CREATE POLICY billing_plans_read ON billing_plans FOR SELECT USING (is_active = true);
 

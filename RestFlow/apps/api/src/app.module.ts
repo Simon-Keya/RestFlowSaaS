@@ -1,10 +1,10 @@
 // apps/api/src/app.module.ts
-import { Module, type MiddlewareConsumer, type NestModule } from '@nestjs/common';
+import { Module } from '@nestjs/common';
 import { ThrottlerGuard, ThrottlerModule } from '@nestjs/throttler';
-import { APP_GUARD } from '@nestjs/core';
+import { APP_GUARD, APP_INTERCEPTOR } from '@nestjs/core';
 import { JwtAuthGuard } from './common/guards/jwt-auth.guard';
 import { ShopScopeGuard } from './common/guards/shop-scope.guard';
-import { TenantScopeContextMiddleware } from './common/database/tenant-scope-context.middleware';
+import { TenantScopeInterceptor } from './common/database/tenant-scope.interceptor';
 import { HealthController } from './health.controller';
 import { MetricsController } from './common/observability/metrics.controller';
 import { PrismaModule } from '../prisma/prisma.module';
@@ -102,10 +102,10 @@ const enableJobs = process.env.ENABLE_JOBS === 'true';
       provide: APP_GUARD,
       useClass: ThrottlerGuard,
     },
+    {
+      provide: APP_INTERCEPTOR,
+      useClass: TenantScopeInterceptor,
+    },
   ],
 })
-export class AppModule implements NestModule {
-  configure(consumer: MiddlewareConsumer) {
-    consumer.apply(TenantScopeContextMiddleware).forRoutes('*');
-  }
-}
+export class AppModule {}

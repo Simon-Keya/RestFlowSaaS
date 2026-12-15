@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"github.com/restflow/api-go/internal/tenant"
-	"github.com/restflow/api-go/internal/tenantdb"
 	"time"
 
 	"github.com/google/uuid"
@@ -18,7 +17,7 @@ func (s *ResolutionService) ListCategories(ctx context.Context, shopID string) (
 	if err != nil {
 		return nil, err
 	}
-	rows, err := tenantdb.Query(ctx, s.pool, `
+	rows, err := s.pool.Query(ctx, `
 		SELECT id, category_id, name, active FROM "MenuCategory"
 		WHERE shop_id = $1 ORDER BY name`, shopID)
 	if err != nil {
@@ -41,7 +40,7 @@ func (s *ResolutionService) ListCategories(ctx context.Context, shopID string) (
 }
 
 func (s *ResolutionService) ListFinishedGoodCategories(ctx context.Context) ([]map[string]interface{}, error) {
-	rows, err := tenantdb.Query(ctx, s.pool, `
+	rows, err := s.pool.Query(ctx, `
 		SELECT id, code, name, COALESCE(description,''), is_active
 		FROM "FinishedGoodCategory" WHERE is_active = true ORDER BY name`)
 	if err != nil {
@@ -69,7 +68,7 @@ func (s *ResolutionService) AssignFinishedGoodCategory(ctx context.Context, shop
 		return nil, apperrors.BadRequest("shop_id, item_id and category_id required")
 	}
 	var ownUsage, otherUsage int
-	if err := tenantdb.QueryRow(ctx, s.pool, `
+	if err := s.pool.QueryRow(ctx, `
 		SELECT
 		  (SELECT COUNT(*) FROM "InventoryProjection" WHERE shop_id = $1 AND item_id = $2)
 		  + (SELECT COUNT(*) FROM "Recipe" WHERE shop_id = $1 AND item_id = $2),
@@ -84,7 +83,7 @@ func (s *ResolutionService) AssignFinishedGoodCategory(ctx context.Context, shop
 	if otherUsage > 0 {
 		return nil, apperrors.Conflict("SKU is shared across shops; global category assignment is disabled until categories are shop-scoped")
 	}
-	tag, err := tenantdb.Exec(ctx, s.pool, `
+	tag, err := s.pool.Exec(ctx, `
 		UPDATE "Item" SET finished_good_category_id = $1, updated_at = $2
 		WHERE item_id = $3 OR id = $3`, categoryID, time.Now().UTC(), itemID)
 	if err != nil {
@@ -101,7 +100,7 @@ func (s *ResolutionService) ListFinishedGoodsForMenu(ctx context.Context, shopID
 	if err != nil {
 		return nil, err
 	}
-	rows, err := tenantdb.Query(ctx, s.pool, `
+	rows, err := s.pool.Query(ctx, `
 		SELECT i.item_id, i.name, COALESCE(i.unit,''), p.available_stock, p.total_value::text
 		FROM "Item" i
 		LEFT JOIN "InventoryProjection" p ON p.item_id = i.item_id AND p.shop_id = $1
@@ -158,7 +157,7 @@ func (s *ResolutionService) MenuAvailability(ctx context.Context, shopID, menuID
 	reason := ""
 	for _, d := range resolved.Deductions {
 		var stock float64
-		_ = tenantdb.QueryRow(ctx, s.pool, `
+		_ = s.pool.QueryRow(ctx, `
 			SELECT available_stock FROM "InventoryProjection" WHERE shop_id=$1 AND item_id=$2`,
 			shopID, d.ItemID).Scan(&stock)
 		if stock < d.Quantity {
@@ -193,7 +192,7 @@ func (s *ResolutionService) CreateMenuCategory(ctx context.Context, shopID, cate
 	}
 	id := uuid.New().String()
 	now := time.Now().UTC()
-	_, err := tenantdb.Exec(ctx, s.pool, `
+	_, err := s.pool.Exec(ctx, `
 		INSERT INTO "MenuCategory" (id, category_id, shop_id, name, active, created_at, updated_at)
 		VALUES ($1,$2,$3,$4,true,$5,$5)
 		ON CONFLICT (shop_id, category_id) DO UPDATE SET name = EXCLUDED.name, updated_at = EXCLUDED.updated_at`,

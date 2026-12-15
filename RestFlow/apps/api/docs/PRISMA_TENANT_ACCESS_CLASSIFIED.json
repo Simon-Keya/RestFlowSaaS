@@ -1,0 +1,2063 @@
+{
+  "generatedAt": "2026-12-12T08:54:18.948Z",
+  "candidateCount": 228,
+  "files": 40,
+  "summary": {
+    "CONTROL_PLANE_REVIEW_GRANTS": 15,
+    "DIRECT_TENANT_PRISMA_UNSCOPED_CANDIDATE": 213
+  },
+  "calls": [
+    {
+      "file": "common/database/tenant-transaction.ts",
+      "line": 42,
+      "method": "withTenantDatabaseScope",
+      "connection": "prisma",
+      "model": "$client",
+      "operation": "$transaction",
+      "classification": "DIRECT_TENANT_PRISMA_UNSCOPED_CANDIDATE"
+    },
+    {
+      "file": "common/guards/shop-scope.guard.ts",
+      "line": 75,
+      "method": "canActivate",
+      "connection": "this.prisma",
+      "model": "membership",
+      "operation": "findFirst",
+      "classification": "DIRECT_TENANT_PRISMA_UNSCOPED_CANDIDATE"
+    },
+    {
+      "file": "common/websockets/ws-auth.util.ts",
+      "line": 63,
+      "method": "authorizeWsShop",
+      "connection": "prisma",
+      "model": "membership",
+      "operation": "findFirst",
+      "classification": "DIRECT_TENANT_PRISMA_UNSCOPED_CANDIDATE"
+    },
+    {
+      "file": "core/advisory-lock.service.ts",
+      "line": 16,
+      "method": "acquireShopLock",
+      "connection": "this.prisma",
+      "model": "prisma",
+      "operation": "$executeRaw",
+      "classification": "DIRECT_TENANT_PRISMA_UNSCOPED_CANDIDATE"
+    },
+    {
+      "file": "core/event-store.service.ts",
+      "line": 147,
+      "method": "appendEvent",
+      "connection": "this.prisma",
+      "model": "prisma",
+      "operation": "$transaction",
+      "classification": "DIRECT_TENANT_PRISMA_UNSCOPED_CANDIDATE"
+    },
+    {
+      "file": "core/idempotency.service.ts",
+      "line": 22,
+      "method": "check",
+      "connection": "this.prisma",
+      "model": "event",
+      "operation": "findUnique",
+      "classification": "DIRECT_TENANT_PRISMA_UNSCOPED_CANDIDATE"
+    },
+    {
+      "file": "core/menu-catalog-backfill.service.ts",
+      "line": 41,
+      "method": "backfillShop",
+      "connection": "this.prisma",
+      "model": "event",
+      "operation": "findMany",
+      "classification": "DIRECT_TENANT_PRISMA_UNSCOPED_CANDIDATE"
+    },
+    {
+      "file": "core/menu-catalog-backfill.service.ts",
+      "line": 187,
+      "method": "backfillAllShops",
+      "connection": "this.prisma",
+      "model": "event",
+      "operation": "findMany",
+      "classification": "DIRECT_TENANT_PRISMA_UNSCOPED_CANDIDATE"
+    },
+    {
+      "file": "core/sales-projection-backfill.service.ts",
+      "line": 50,
+      "method": "backfillShop",
+      "connection": "this.prisma",
+      "model": "salesProjection",
+      "operation": "deleteMany",
+      "classification": "DIRECT_TENANT_PRISMA_UNSCOPED_CANDIDATE"
+    },
+    {
+      "file": "core/sales-projection-backfill.service.ts",
+      "line": 52,
+      "method": "backfillShop",
+      "connection": "this.prisma",
+      "model": "event",
+      "operation": "findMany",
+      "classification": "DIRECT_TENANT_PRISMA_UNSCOPED_CANDIDATE"
+    },
+    {
+      "file": "core/sales-projection-backfill.service.ts",
+      "line": 88,
+      "method": "backfillShop",
+      "connection": "this.prisma",
+      "model": "salesProjection",
+      "operation": "create",
+      "classification": "DIRECT_TENANT_PRISMA_UNSCOPED_CANDIDATE"
+    },
+    {
+      "file": "health.controller.ts",
+      "line": 40,
+      "method": "ready",
+      "connection": "this.prisma",
+      "model": "prisma",
+      "operation": "$queryRaw",
+      "classification": "DIRECT_TENANT_PRISMA_UNSCOPED_CANDIDATE"
+    },
+    {
+      "file": "jobs/jobs-schedular.service.ts",
+      "line": 25,
+      "method": "enqueueExpirySweep",
+      "connection": "this.prisma",
+      "model": "shop",
+      "operation": "findMany",
+      "classification": "DIRECT_TENANT_PRISMA_UNSCOPED_CANDIDATE"
+    },
+    {
+      "file": "jobs/jobs-schedular.service.ts",
+      "line": 62,
+      "method": "enqueueFullRebuild",
+      "connection": "this.prisma",
+      "model": "shop",
+      "operation": "findUnique",
+      "classification": "DIRECT_TENANT_PRISMA_UNSCOPED_CANDIDATE"
+    },
+    {
+      "file": "modules/auth/auth.service.ts",
+      "line": 39,
+      "method": "login",
+      "connection": "this.prisma",
+      "model": "prisma",
+      "operation": "$queryRaw",
+      "classification": "DIRECT_TENANT_PRISMA_UNSCOPED_CANDIDATE"
+    },
+    {
+      "file": "modules/auth/auth.service.ts",
+      "line": 98,
+      "method": "register",
+      "connection": "this.prisma",
+      "model": "prisma",
+      "operation": "$transaction",
+      "classification": "DIRECT_TENANT_PRISMA_UNSCOPED_CANDIDATE"
+    },
+    {
+      "file": "modules/auth/strategies/jwt.strategy.ts",
+      "line": 39,
+      "method": "validate",
+      "connection": "this.prisma",
+      "model": "user",
+      "operation": "findUnique",
+      "classification": "DIRECT_TENANT_PRISMA_UNSCOPED_CANDIDATE"
+    },
+    {
+      "file": "modules/billing/billing.service.ts",
+      "line": 27,
+      "method": "requireAdmin",
+      "connection": "this.controlPrisma",
+      "model": "controlPrisma",
+      "operation": "$queryRaw",
+      "classification": "CONTROL_PLANE_REVIEW_GRANTS"
+    },
+    {
+      "file": "modules/billing/billing.service.ts",
+      "line": 66,
+      "method": "getSubscription",
+      "connection": "this.controlPrisma",
+      "model": "plan",
+      "operation": "findFirst",
+      "classification": "CONTROL_PLANE_REVIEW_GRANTS"
+    },
+    {
+      "file": "modules/billing/billing.service.ts",
+      "line": 112,
+      "method": "listPlans",
+      "connection": "this.controlPrisma",
+      "model": "plan",
+      "operation": "findMany",
+      "classification": "CONTROL_PLANE_REVIEW_GRANTS"
+    },
+    {
+      "file": "modules/consumption/consumption.service.ts",
+      "line": 84,
+      "method": "getSummary",
+      "connection": "this.prisma",
+      "model": "event",
+      "operation": "findMany",
+      "classification": "DIRECT_TENANT_PRISMA_UNSCOPED_CANDIDATE"
+    },
+    {
+      "file": "modules/consumption/consumption.service.ts",
+      "line": 107,
+      "method": "getSummary",
+      "connection": "this.prisma",
+      "model": "salesProjection",
+      "operation": "findMany",
+      "classification": "DIRECT_TENANT_PRISMA_UNSCOPED_CANDIDATE"
+    },
+    {
+      "file": "modules/consumption/consumption.service.ts",
+      "line": 236,
+      "method": "byProduct",
+      "connection": "this.prisma",
+      "model": "inventoryProjection",
+      "operation": "findUnique",
+      "classification": "DIRECT_TENANT_PRISMA_UNSCOPED_CANDIDATE"
+    },
+    {
+      "file": "modules/consumption/consumption.service.ts",
+      "line": 319,
+      "method": "loadRecipeBomMap",
+      "connection": "this.prisma",
+      "model": "recipe",
+      "operation": "findMany",
+      "classification": "DIRECT_TENANT_PRISMA_UNSCOPED_CANDIDATE"
+    },
+    {
+      "file": "modules/consumption/consumption.service.ts",
+      "line": 506,
+      "method": "fillMissingUnitCosts",
+      "connection": "this.prisma",
+      "model": "inventoryProjection",
+      "operation": "findMany",
+      "classification": "DIRECT_TENANT_PRISMA_UNSCOPED_CANDIDATE"
+    },
+    {
+      "file": "modules/consumption/consumption.service.ts",
+      "line": 562,
+      "method": "loadFinishedGoodPieceCosts",
+      "connection": "this.prisma",
+      "model": "recipeOutput",
+      "operation": "findMany",
+      "classification": "DIRECT_TENANT_PRISMA_UNSCOPED_CANDIDATE"
+    },
+    {
+      "file": "modules/costing/costing.service.ts",
+      "line": 78,
+      "method": "getAvgUnitCost",
+      "connection": "this.prisma",
+      "model": "inventoryProjection",
+      "operation": "findUnique",
+      "classification": "DIRECT_TENANT_PRISMA_UNSCOPED_CANDIDATE"
+    },
+    {
+      "file": "modules/costing/costing.service.ts",
+      "line": 209,
+      "method": "latestProductionUnitCost",
+      "connection": "this.prisma",
+      "model": "event",
+      "operation": "findMany",
+      "classification": "DIRECT_TENANT_PRISMA_UNSCOPED_CANDIDATE"
+    },
+    {
+      "file": "modules/costing/costing.service.ts",
+      "line": 239,
+      "method": "recipeCostPerYield",
+      "connection": "this.prisma",
+      "model": "event",
+      "operation": "findMany",
+      "classification": "DIRECT_TENANT_PRISMA_UNSCOPED_CANDIDATE"
+    },
+    {
+      "file": "modules/costing/costing.service.ts",
+      "line": 301,
+      "method": "recipeCostPerYield",
+      "connection": "this.prisma",
+      "model": "inventoryProjection",
+      "operation": "findUnique",
+      "classification": "DIRECT_TENANT_PRISMA_UNSCOPED_CANDIDATE"
+    },
+    {
+      "file": "modules/dashboard/dashboard.service.ts",
+      "line": 111,
+      "method": "getSummary",
+      "connection": "this.prisma",
+      "model": "salesProjection",
+      "operation": "findMany",
+      "classification": "DIRECT_TENANT_PRISMA_UNSCOPED_CANDIDATE"
+    },
+    {
+      "file": "modules/dashboard/dashboard.service.ts",
+      "line": 119,
+      "method": "getSummary",
+      "connection": "this.prisma",
+      "model": "inventoryProjection",
+      "operation": "count",
+      "classification": "DIRECT_TENANT_PRISMA_UNSCOPED_CANDIDATE"
+    },
+    {
+      "file": "modules/dashboard/dashboard.service.ts",
+      "line": 169,
+      "method": "getKpis",
+      "connection": "this.prisma",
+      "model": "salesProjection",
+      "operation": "findMany",
+      "classification": "DIRECT_TENANT_PRISMA_UNSCOPED_CANDIDATE"
+    },
+    {
+      "file": "modules/dashboard/dashboard.service.ts",
+      "line": 178,
+      "method": "getKpis",
+      "connection": "this.prisma",
+      "model": "inventoryProjection",
+      "operation": "aggregate",
+      "classification": "DIRECT_TENANT_PRISMA_UNSCOPED_CANDIDATE"
+    },
+    {
+      "file": "modules/dashboard/dashboard.service.ts",
+      "line": 229,
+      "method": "computeInventoryAccuracy",
+      "connection": "this.prisma",
+      "model": "event",
+      "operation": "findFirst",
+      "classification": "DIRECT_TENANT_PRISMA_UNSCOPED_CANDIDATE"
+    },
+    {
+      "file": "modules/dashboard/dashboard.service.ts",
+      "line": 276,
+      "method": "getAlerts",
+      "connection": "this.prisma",
+      "model": "inventoryProjection",
+      "operation": "findMany",
+      "classification": "DIRECT_TENANT_PRISMA_UNSCOPED_CANDIDATE"
+    },
+    {
+      "file": "modules/dashboard/dashboard.service.ts",
+      "line": 338,
+      "method": "getAlerts",
+      "connection": "this.prisma",
+      "model": "inventoryProjection",
+      "operation": "findMany",
+      "classification": "DIRECT_TENANT_PRISMA_UNSCOPED_CANDIDATE"
+    },
+    {
+      "file": "modules/dashboard/dashboard.service.ts",
+      "line": 425,
+      "method": "sumWasteValueInRange",
+      "connection": "this.prisma",
+      "model": "event",
+      "operation": "findMany",
+      "classification": "DIRECT_TENANT_PRISMA_UNSCOPED_CANDIDATE"
+    },
+    {
+      "file": "modules/dashboard/dashboard.service.ts",
+      "line": 501,
+      "method": "countOpenApprovals",
+      "connection": "this.prisma",
+      "model": "event",
+      "operation": "findMany",
+      "classification": "DIRECT_TENANT_PRISMA_UNSCOPED_CANDIDATE"
+    },
+    {
+      "file": "modules/dashboard/dashboard.service.ts",
+      "line": 519,
+      "method": "findPendingApprovalEvents",
+      "connection": "this.prisma",
+      "model": "event",
+      "operation": "findMany",
+      "classification": "DIRECT_TENANT_PRISMA_UNSCOPED_CANDIDATE"
+    },
+    {
+      "file": "modules/dashboard/dashboard.service.ts",
+      "line": 541,
+      "method": "countLowStockItems",
+      "connection": "this.prisma",
+      "model": "inventoryProjection",
+      "operation": "findMany",
+      "classification": "DIRECT_TENANT_PRISMA_UNSCOPED_CANDIDATE"
+    },
+    {
+      "file": "modules/dashboard/dashboard.service.ts",
+      "line": 562,
+      "method": "findLowStockRows",
+      "connection": "this.prisma",
+      "model": "inventoryProjection",
+      "operation": "findMany",
+      "classification": "DIRECT_TENANT_PRISMA_UNSCOPED_CANDIDATE"
+    },
+    {
+      "file": "modules/dashboard/dashboard.service.ts",
+      "line": 591,
+      "method": "splitInventoryValues",
+      "connection": "this.prisma",
+      "model": "inventoryProjection",
+      "operation": "findMany",
+      "classification": "DIRECT_TENANT_PRISMA_UNSCOPED_CANDIDATE"
+    },
+    {
+      "file": "modules/inventory/inventory.service.ts",
+      "line": 106,
+      "method": "getSummary",
+      "connection": "this.prisma",
+      "model": "inventoryProjection",
+      "operation": "findMany",
+      "classification": "DIRECT_TENANT_PRISMA_UNSCOPED_CANDIDATE"
+    },
+    {
+      "file": "modules/inventory/inventory.service.ts",
+      "line": 153,
+      "method": "getSummary",
+      "connection": "this.prisma",
+      "model": "inventoryBatch",
+      "operation": "findMany",
+      "classification": "DIRECT_TENANT_PRISMA_UNSCOPED_CANDIDATE"
+    },
+    {
+      "file": "modules/inventory/inventory.service.ts",
+      "line": 157,
+      "method": "getSummary",
+      "connection": "this.prisma",
+      "model": "inventoryBatch",
+      "operation": "findMany",
+      "classification": "DIRECT_TENANT_PRISMA_UNSCOPED_CANDIDATE"
+    },
+    {
+      "file": "modules/inventory/inventory.service.ts",
+      "line": 257,
+      "method": "getAllStock",
+      "connection": "this.prisma",
+      "model": "inventoryProjection",
+      "operation": "findMany",
+      "classification": "DIRECT_TENANT_PRISMA_UNSCOPED_CANDIDATE"
+    },
+    {
+      "file": "modules/inventory/inventory.service.ts",
+      "line": 272,
+      "method": "getAllStock",
+      "connection": "this.prisma",
+      "model": "inventoryProjection",
+      "operation": "count",
+      "classification": "DIRECT_TENANT_PRISMA_UNSCOPED_CANDIDATE"
+    },
+    {
+      "file": "modules/inventory/inventory.service.ts",
+      "line": 336,
+      "method": "enrichStockFromUsableBatches",
+      "connection": "this.prisma",
+      "model": "inventoryBatch",
+      "operation": "findMany",
+      "classification": "DIRECT_TENANT_PRISMA_UNSCOPED_CANDIDATE"
+    },
+    {
+      "file": "modules/inventory/inventory.service.ts",
+      "line": 403,
+      "method": "enrichStockFromUsableBatches",
+      "connection": "this.prisma",
+      "model": "inventoryProjection",
+      "operation": "update",
+      "classification": "DIRECT_TENANT_PRISMA_UNSCOPED_CANDIDATE"
+    },
+    {
+      "file": "modules/inventory/inventory.service.ts",
+      "line": 429,
+      "method": "getBatches",
+      "connection": "this.prisma",
+      "model": "item",
+      "operation": "findUnique",
+      "classification": "DIRECT_TENANT_PRISMA_UNSCOPED_CANDIDATE"
+    },
+    {
+      "file": "modules/inventory/inventory.service.ts",
+      "line": 432,
+      "method": "getBatches",
+      "connection": "this.prisma",
+      "model": "inventoryBatch",
+      "operation": "findMany",
+      "classification": "DIRECT_TENANT_PRISMA_UNSCOPED_CANDIDATE"
+    },
+    {
+      "file": "modules/inventory/inventory.service.ts",
+      "line": 449,
+      "method": "getExpiryAlerts",
+      "connection": "this.prisma",
+      "model": "inventoryBatch",
+      "operation": "findMany",
+      "classification": "DIRECT_TENANT_PRISMA_UNSCOPED_CANDIDATE"
+    },
+    {
+      "file": "modules/inventory/inventory.service.ts",
+      "line": 467,
+      "method": "getMovements",
+      "connection": "this.prisma",
+      "model": "inventoryMovement",
+      "operation": "findMany",
+      "classification": "DIRECT_TENANT_PRISMA_UNSCOPED_CANDIDATE"
+    },
+    {
+      "file": "modules/inventory/inventory.service.ts",
+      "line": 480,
+      "method": "getStockByItem",
+      "connection": "this.prisma",
+      "model": "inventoryProjection",
+      "operation": "findUnique",
+      "classification": "DIRECT_TENANT_PRISMA_UNSCOPED_CANDIDATE"
+    },
+    {
+      "file": "modules/inventory/inventory.service.ts",
+      "line": 502,
+      "method": "getAlerts",
+      "connection": "this.prisma",
+      "model": "inventoryProjection",
+      "operation": "findMany",
+      "classification": "DIRECT_TENANT_PRISMA_UNSCOPED_CANDIDATE"
+    },
+    {
+      "file": "modules/inventory/inventory.service.ts",
+      "line": 546,
+      "method": "getLowStockCandidates",
+      "connection": "this.prisma",
+      "model": "inventoryProjection",
+      "operation": "findMany",
+      "classification": "DIRECT_TENANT_PRISMA_UNSCOPED_CANDIDATE"
+    },
+    {
+      "file": "modules/inventory/inventory.service.ts",
+      "line": 591,
+      "method": "updateStock",
+      "connection": "this.prisma",
+      "model": "inventoryProjection",
+      "operation": "upsert",
+      "classification": "DIRECT_TENANT_PRISMA_UNSCOPED_CANDIDATE"
+    },
+    {
+      "file": "modules/inventory/inventory.service.ts",
+      "line": 820,
+      "method": "suggest",
+      "connection": "this.prisma",
+      "model": "inventoryProjection",
+      "operation": "findMany",
+      "classification": "DIRECT_TENANT_PRISMA_UNSCOPED_CANDIDATE"
+    },
+    {
+      "file": "modules/kitchen/kitchen.service.ts",
+      "line": 171,
+      "method": "getActiveOrders",
+      "connection": "this.prisma",
+      "model": "event",
+      "operation": "findMany",
+      "classification": "DIRECT_TENANT_PRISMA_UNSCOPED_CANDIDATE"
+    },
+    {
+      "file": "modules/kitchen/kitchen.service.ts",
+      "line": 616,
+      "method": "startProduction",
+      "connection": "this.prisma",
+      "model": "recipe",
+      "operation": "findFirst",
+      "classification": "DIRECT_TENANT_PRISMA_UNSCOPED_CANDIDATE"
+    },
+    {
+      "file": "modules/kitchen/kitchen.service.ts",
+      "line": 723,
+      "method": "getProductionQueue",
+      "connection": "this.prisma",
+      "model": "event",
+      "operation": "findMany",
+      "classification": "DIRECT_TENANT_PRISMA_UNSCOPED_CANDIDATE"
+    },
+    {
+      "file": "modules/kitchen/kitchen.service.ts",
+      "line": 733,
+      "method": "getProductionQueue",
+      "connection": "this.prisma",
+      "model": "event",
+      "operation": "findMany",
+      "classification": "DIRECT_TENANT_PRISMA_UNSCOPED_CANDIDATE"
+    },
+    {
+      "file": "modules/kitchen/kitchen.service.ts",
+      "line": 829,
+      "method": "getProductionHistory",
+      "connection": "this.prisma",
+      "model": "event",
+      "operation": "findMany",
+      "classification": "DIRECT_TENANT_PRISMA_UNSCOPED_CANDIDATE"
+    },
+    {
+      "file": "modules/kitchen/kitchen.service.ts",
+      "line": 958,
+      "method": "getProductionHistory",
+      "connection": "this.prisma",
+      "model": "inventoryProjection",
+      "operation": "findMany",
+      "classification": "DIRECT_TENANT_PRISMA_UNSCOPED_CANDIDATE"
+    },
+    {
+      "file": "modules/kitchen/kitchen.service.ts",
+      "line": 1083,
+      "method": "stockOnHandByItem",
+      "connection": "this.prisma",
+      "model": "inventoryBatch",
+      "operation": "findMany",
+      "classification": "DIRECT_TENANT_PRISMA_UNSCOPED_CANDIDATE"
+    },
+    {
+      "file": "modules/kitchen/kitchen.service.ts",
+      "line": 1102,
+      "method": "getClosingStockForm",
+      "connection": "this.prisma",
+      "model": "inventoryProjection",
+      "operation": "findMany",
+      "classification": "DIRECT_TENANT_PRISMA_UNSCOPED_CANDIDATE"
+    },
+    {
+      "file": "modules/kitchen/kitchen.service.ts",
+      "line": 1179,
+      "method": "submitClosingStock",
+      "connection": "this.prisma",
+      "model": "event",
+      "operation": "findUnique",
+      "classification": "DIRECT_TENANT_PRISMA_UNSCOPED_CANDIDATE"
+    },
+    {
+      "file": "modules/kitchen/kitchen.service.ts",
+      "line": 1190,
+      "method": "submitClosingStock",
+      "connection": "this.prisma",
+      "model": "inventoryMovement",
+      "operation": "count",
+      "classification": "DIRECT_TENANT_PRISMA_UNSCOPED_CANDIDATE"
+    },
+    {
+      "file": "modules/kitchen/kitchen.service.ts",
+      "line": 1240,
+      "method": "submitClosingStock",
+      "connection": "this.prisma",
+      "model": "inventoryProjection",
+      "operation": "findMany",
+      "classification": "DIRECT_TENANT_PRISMA_UNSCOPED_CANDIDATE"
+    },
+    {
+      "file": "modules/kitchen/kitchen.service.ts",
+      "line": 1429,
+      "method": "loadLastCountedMap",
+      "connection": "this.prisma",
+      "model": "event",
+      "operation": "findMany",
+      "classification": "DIRECT_TENANT_PRISMA_UNSCOPED_CANDIDATE"
+    },
+    {
+      "file": "modules/kitchen/kitchen.service.ts",
+      "line": 1516,
+      "method": "listClosingStockHistory",
+      "connection": "this.prisma",
+      "model": "event",
+      "operation": "findMany",
+      "classification": "DIRECT_TENANT_PRISMA_UNSCOPED_CANDIDATE"
+    },
+    {
+      "file": "modules/kitchen/kitchen.service.ts",
+      "line": 1551,
+      "method": "getClosingStockHistoryItem",
+      "connection": "this.prisma",
+      "model": "event",
+      "operation": "findMany",
+      "classification": "DIRECT_TENANT_PRISMA_UNSCOPED_CANDIDATE"
+    },
+    {
+      "file": "modules/kitchen/kitchen.service.ts",
+      "line": 1608,
+      "method": "getDailyStockLedger",
+      "connection": "this.prisma",
+      "model": "inventoryProjection",
+      "operation": "findMany",
+      "classification": "DIRECT_TENANT_PRISMA_UNSCOPED_CANDIDATE"
+    },
+    {
+      "file": "modules/kitchen/kitchen.service.ts",
+      "line": 1615,
+      "method": "getDailyStockLedger",
+      "connection": "this.prisma",
+      "model": "inventoryMovement",
+      "operation": "findMany",
+      "classification": "DIRECT_TENANT_PRISMA_UNSCOPED_CANDIDATE"
+    },
+    {
+      "file": "modules/kitchen/kitchen.service.ts",
+      "line": 1630,
+      "method": "getDailyStockLedger",
+      "connection": "this.prisma",
+      "model": "event",
+      "operation": "findFirst",
+      "classification": "DIRECT_TENANT_PRISMA_UNSCOPED_CANDIDATE"
+    },
+    {
+      "file": "modules/kitchen/kitchen.service.ts",
+      "line": 1651,
+      "method": "getDailyStockLedger",
+      "connection": "this.prisma",
+      "model": "event",
+      "operation": "findFirst",
+      "classification": "DIRECT_TENANT_PRISMA_UNSCOPED_CANDIDATE"
+    },
+    {
+      "file": "modules/kitchen/kitchen.service.ts",
+      "line": 1750,
+      "method": "listCountAdjustments",
+      "connection": "this.prisma",
+      "model": "inventoryMovement",
+      "operation": "findMany",
+      "classification": "DIRECT_TENANT_PRISMA_UNSCOPED_CANDIDATE"
+    },
+    {
+      "file": "modules/me/me.service.ts",
+      "line": 48,
+      "method": "getContext",
+      "connection": "this.prisma",
+      "model": "user",
+      "operation": "findUnique",
+      "classification": "DIRECT_TENANT_PRISMA_UNSCOPED_CANDIDATE"
+    },
+    {
+      "file": "modules/me/me.service.ts",
+      "line": 55,
+      "method": "getContext",
+      "connection": "this.prisma",
+      "model": "prisma",
+      "operation": "$queryRaw",
+      "classification": "DIRECT_TENANT_PRISMA_UNSCOPED_CANDIDATE"
+    },
+    {
+      "file": "modules/menu/catalog-menu-item.service.ts",
+      "line": 22,
+      "method": "list",
+      "connection": "this.prisma",
+      "model": "catalogMenuItem",
+      "operation": "findMany",
+      "classification": "DIRECT_TENANT_PRISMA_UNSCOPED_CANDIDATE"
+    },
+    {
+      "file": "modules/menu/catalog-menu-item.service.ts",
+      "line": 81,
+      "method": "create",
+      "connection": "this.prisma",
+      "model": "recipe",
+      "operation": "findFirst",
+      "classification": "DIRECT_TENANT_PRISMA_UNSCOPED_CANDIDATE"
+    },
+    {
+      "file": "modules/menu/catalog-menu-item.service.ts",
+      "line": 90,
+      "method": "create",
+      "connection": "this.prisma",
+      "model": "inventoryProjection",
+      "operation": "findFirst",
+      "classification": "DIRECT_TENANT_PRISMA_UNSCOPED_CANDIDATE"
+    },
+    {
+      "file": "modules/menu/catalog-menu-item.service.ts",
+      "line": 120,
+      "method": "create",
+      "connection": "this.prisma",
+      "model": "catalogMenuItem",
+      "operation": "upsert",
+      "classification": "DIRECT_TENANT_PRISMA_UNSCOPED_CANDIDATE"
+    },
+    {
+      "file": "modules/menu/catalog-menu-item.service.ts",
+      "line": 166,
+      "method": "update",
+      "connection": "this.prisma",
+      "model": "catalogMenuItem",
+      "operation": "findFirst",
+      "classification": "DIRECT_TENANT_PRISMA_UNSCOPED_CANDIDATE"
+    },
+    {
+      "file": "modules/menu/catalog-menu-item.service.ts",
+      "line": 213,
+      "method": "update",
+      "connection": "this.prisma",
+      "model": "catalogMenuItem",
+      "operation": "update",
+      "classification": "DIRECT_TENANT_PRISMA_UNSCOPED_CANDIDATE"
+    },
+    {
+      "file": "modules/menu/catalog-menu-item.service.ts",
+      "line": 225,
+      "method": "update",
+      "connection": "this.prisma",
+      "model": "menuCatalogProjection",
+      "operation": "updateMany",
+      "classification": "DIRECT_TENANT_PRISMA_UNSCOPED_CANDIDATE"
+    },
+    {
+      "file": "modules/menu/combo.service.ts",
+      "line": 22,
+      "method": "list",
+      "connection": "this.prisma",
+      "model": "combo",
+      "operation": "findMany",
+      "classification": "DIRECT_TENANT_PRISMA_UNSCOPED_CANDIDATE"
+    },
+    {
+      "file": "modules/menu/combo.service.ts",
+      "line": 112,
+      "method": "create",
+      "connection": "this.prisma",
+      "model": "combo",
+      "operation": "upsert",
+      "classification": "DIRECT_TENANT_PRISMA_UNSCOPED_CANDIDATE"
+    },
+    {
+      "file": "modules/menu/combo.service.ts",
+      "line": 129,
+      "method": "create",
+      "connection": "this.prisma",
+      "model": "comboSelectionGroup",
+      "operation": "deleteMany",
+      "classification": "DIRECT_TENANT_PRISMA_UNSCOPED_CANDIDATE"
+    },
+    {
+      "file": "modules/menu/combo.service.ts",
+      "line": 134,
+      "method": "create",
+      "connection": "this.prisma",
+      "model": "menuCategory",
+      "operation": "findUnique",
+      "classification": "DIRECT_TENANT_PRISMA_UNSCOPED_CANDIDATE"
+    },
+    {
+      "file": "modules/menu/combo.service.ts",
+      "line": 147,
+      "method": "create",
+      "connection": "this.prisma",
+      "model": "comboSelectionGroup",
+      "operation": "create",
+      "classification": "DIRECT_TENANT_PRISMA_UNSCOPED_CANDIDATE"
+    },
+    {
+      "file": "modules/menu/combo.service.ts",
+      "line": 172,
+      "method": "update",
+      "connection": "this.prisma",
+      "model": "combo",
+      "operation": "findFirst",
+      "classification": "DIRECT_TENANT_PRISMA_UNSCOPED_CANDIDATE"
+    },
+    {
+      "file": "modules/menu/combo.service.ts",
+      "line": 207,
+      "method": "update",
+      "connection": "this.prisma",
+      "model": "combo",
+      "operation": "update",
+      "classification": "DIRECT_TENANT_PRISMA_UNSCOPED_CANDIDATE"
+    },
+    {
+      "file": "modules/menu/menu-category.service.ts",
+      "line": 40,
+      "method": "list",
+      "connection": "this.prisma",
+      "model": "menuCategory",
+      "operation": "findMany",
+      "classification": "DIRECT_TENANT_PRISMA_UNSCOPED_CANDIDATE"
+    },
+    {
+      "file": "modules/menu/menu-category.service.ts",
+      "line": 137,
+      "method": "create",
+      "connection": "this.prisma",
+      "model": "menuCategory",
+      "operation": "upsert",
+      "classification": "DIRECT_TENANT_PRISMA_UNSCOPED_CANDIDATE"
+    },
+    {
+      "file": "modules/menu/menu-category.service.ts",
+      "line": 150,
+      "method": "create",
+      "connection": "this.prisma",
+      "model": "menuCategoryItem",
+      "operation": "deleteMany",
+      "classification": "DIRECT_TENANT_PRISMA_UNSCOPED_CANDIDATE"
+    },
+    {
+      "file": "modules/menu/menu-category.service.ts",
+      "line": 154,
+      "method": "create",
+      "connection": "this.prisma",
+      "model": "catalogMenuItem",
+      "operation": "findUnique",
+      "classification": "DIRECT_TENANT_PRISMA_UNSCOPED_CANDIDATE"
+    },
+    {
+      "file": "modules/menu/menu-category.service.ts",
+      "line": 160,
+      "method": "create",
+      "connection": "this.prisma",
+      "model": "menuCategoryItem",
+      "operation": "create",
+      "classification": "DIRECT_TENANT_PRISMA_UNSCOPED_CANDIDATE"
+    },
+    {
+      "file": "modules/menu/menu-category.service.ts",
+      "line": 179,
+      "method": "listFromEvents",
+      "connection": "this.prisma",
+      "model": "event",
+      "operation": "findMany",
+      "classification": "DIRECT_TENANT_PRISMA_UNSCOPED_CANDIDATE"
+    },
+    {
+      "file": "modules/menu/menu-category.service.ts",
+      "line": 222,
+      "method": "buildMenuNameLookup",
+      "connection": "this.prisma",
+      "model": "event",
+      "operation": "findMany",
+      "classification": "DIRECT_TENANT_PRISMA_UNSCOPED_CANDIDATE"
+    },
+    {
+      "file": "modules/menu/menu-category.service.ts",
+      "line": 239,
+      "method": "buildMenuNameLookup",
+      "connection": "this.prisma",
+      "model": "catalogMenuItem",
+      "operation": "findMany",
+      "classification": "DIRECT_TENANT_PRISMA_UNSCOPED_CANDIDATE"
+    },
+    {
+      "file": "modules/menu/menu.service.ts",
+      "line": 258,
+      "method": "refreshListMenusStock",
+      "connection": "this.prisma",
+      "model": "inventoryProjection",
+      "operation": "findMany",
+      "classification": "DIRECT_TENANT_PRISMA_UNSCOPED_CANDIDATE"
+    },
+    {
+      "file": "modules/menu/menu.service.ts",
+      "line": 339,
+      "method": "listFinishedGoods",
+      "connection": "this.prisma",
+      "model": "recipe",
+      "operation": "findMany",
+      "classification": "DIRECT_TENANT_PRISMA_UNSCOPED_CANDIDATE"
+    },
+    {
+      "file": "modules/menu/menu.service.ts",
+      "line": 348,
+      "method": "listFinishedGoods",
+      "connection": "this.prisma",
+      "model": "item",
+      "operation": "findMany",
+      "classification": "DIRECT_TENANT_PRISMA_UNSCOPED_CANDIDATE"
+    },
+    {
+      "file": "modules/menu/menu.service.ts",
+      "line": 353,
+      "method": "listFinishedGoods",
+      "connection": "this.prisma",
+      "model": "inventoryProjection",
+      "operation": "findMany",
+      "classification": "DIRECT_TENANT_PRISMA_UNSCOPED_CANDIDATE"
+    },
+    {
+      "file": "modules/menu/menu.service.ts",
+      "line": 417,
+      "method": "listFinishedGoodCategories",
+      "connection": "this.prisma",
+      "model": "finishedGoodCategory",
+      "operation": "findMany",
+      "classification": "DIRECT_TENANT_PRISMA_UNSCOPED_CANDIDATE"
+    },
+    {
+      "file": "modules/menu/menu.service.ts",
+      "line": 455,
+      "method": "createFinishedGoodCategory",
+      "connection": "this.prisma",
+      "model": "finishedGoodCategory",
+      "operation": "upsert",
+      "classification": "DIRECT_TENANT_PRISMA_UNSCOPED_CANDIDATE"
+    },
+    {
+      "file": "modules/menu/menu.service.ts",
+      "line": 479,
+      "method": "assignItemToFinishedGoodCategory",
+      "connection": "this.prisma",
+      "model": "inventoryProjection",
+      "operation": "count",
+      "classification": "DIRECT_TENANT_PRISMA_UNSCOPED_CANDIDATE"
+    },
+    {
+      "file": "modules/menu/menu.service.ts",
+      "line": 480,
+      "method": "assignItemToFinishedGoodCategory",
+      "connection": "this.prisma",
+      "model": "recipe",
+      "operation": "count",
+      "classification": "DIRECT_TENANT_PRISMA_UNSCOPED_CANDIDATE"
+    },
+    {
+      "file": "modules/menu/menu.service.ts",
+      "line": 481,
+      "method": "assignItemToFinishedGoodCategory",
+      "connection": "this.prisma",
+      "model": "inventoryProjection",
+      "operation": "count",
+      "classification": "DIRECT_TENANT_PRISMA_UNSCOPED_CANDIDATE"
+    },
+    {
+      "file": "modules/menu/menu.service.ts",
+      "line": 482,
+      "method": "assignItemToFinishedGoodCategory",
+      "connection": "this.prisma",
+      "model": "recipe",
+      "operation": "count",
+      "classification": "DIRECT_TENANT_PRISMA_UNSCOPED_CANDIDATE"
+    },
+    {
+      "file": "modules/menu/menu.service.ts",
+      "line": 502,
+      "method": "assignItemToFinishedGoodCategory",
+      "connection": "this.prisma",
+      "model": "item",
+      "operation": "update",
+      "classification": "DIRECT_TENANT_PRISMA_UNSCOPED_CANDIDATE"
+    },
+    {
+      "file": "modules/menu/menu.service.ts",
+      "line": 530,
+      "method": "listMenus",
+      "connection": "this.prisma",
+      "model": "event",
+      "operation": "findMany",
+      "classification": "DIRECT_TENANT_PRISMA_UNSCOPED_CANDIDATE"
+    },
+    {
+      "file": "modules/menu/menu.service.ts",
+      "line": 713,
+      "method": "listMenus",
+      "connection": "this.prisma",
+      "model": "inventoryProjection",
+      "operation": "findMany",
+      "classification": "DIRECT_TENANT_PRISMA_UNSCOPED_CANDIDATE"
+    },
+    {
+      "file": "modules/menu/menu.service.ts",
+      "line": 1360,
+      "method": "assertFinishedGoodSku",
+      "connection": "this.prisma",
+      "model": "item",
+      "operation": "findUnique",
+      "classification": "DIRECT_TENANT_PRISMA_UNSCOPED_CANDIDATE"
+    },
+    {
+      "file": "modules/menu/menu.service.ts",
+      "line": 1371,
+      "method": "assertFinishedGoodSku",
+      "connection": "this.prisma",
+      "model": "recipe",
+      "operation": "findFirst",
+      "classification": "DIRECT_TENANT_PRISMA_UNSCOPED_CANDIDATE"
+    },
+    {
+      "file": "modules/menu/menu.service.ts",
+      "line": 1450,
+      "method": "findCategory",
+      "connection": "this.prisma",
+      "model": "finishedGoodCategory",
+      "operation": "findFirst",
+      "classification": "DIRECT_TENANT_PRISMA_UNSCOPED_CANDIDATE"
+    },
+    {
+      "file": "modules/menu/menu.service.ts",
+      "line": 1474,
+      "method": "resolveCategoryOptions",
+      "connection": "this.prisma",
+      "model": "item",
+      "operation": "findMany",
+      "classification": "DIRECT_TENANT_PRISMA_UNSCOPED_CANDIDATE"
+    },
+    {
+      "file": "modules/menu/menu.service.ts",
+      "line": 1518,
+      "method": "resolveCategoryOptions",
+      "connection": "this.prisma",
+      "model": "item",
+      "operation": "findMany",
+      "classification": "DIRECT_TENANT_PRISMA_UNSCOPED_CANDIDATE"
+    },
+    {
+      "file": "modules/menu/menu.service.ts",
+      "line": 1556,
+      "method": "listMenuCategories",
+      "connection": "this.prisma",
+      "model": "event",
+      "operation": "findMany",
+      "classification": "DIRECT_TENANT_PRISMA_UNSCOPED_CANDIDATE"
+    },
+    {
+      "file": "modules/menu/menu.service.ts",
+      "line": 1650,
+      "method": "listCombos",
+      "connection": "this.prisma",
+      "model": "event",
+      "operation": "findMany",
+      "classification": "DIRECT_TENANT_PRISMA_UNSCOPED_CANDIDATE"
+    },
+    {
+      "file": "modules/menu/menu.service.ts",
+      "line": 1777,
+      "method": "stockSnapshot",
+      "connection": "this.prisma",
+      "model": "inventoryProjection",
+      "operation": "findUnique",
+      "classification": "DIRECT_TENANT_PRISMA_UNSCOPED_CANDIDATE"
+    },
+    {
+      "file": "modules/menu/sellable-resolution.service.ts",
+      "line": 264,
+      "method": "resolveOneMenuItem",
+      "connection": "this.prisma",
+      "model": "catalogMenuItem",
+      "operation": "findUnique",
+      "classification": "DIRECT_TENANT_PRISMA_UNSCOPED_CANDIDATE"
+    },
+    {
+      "file": "modules/menu/sellable-resolution.service.ts",
+      "line": 424,
+      "method": "expandRecipe",
+      "connection": "this.prisma",
+      "model": "recipe",
+      "operation": "findFirst",
+      "classification": "DIRECT_TENANT_PRISMA_UNSCOPED_CANDIDATE"
+    },
+    {
+      "file": "modules/menu/sellable-resolution.service.ts",
+      "line": 453,
+      "method": "expandRecipe",
+      "connection": "this.prisma",
+      "model": "item",
+      "operation": "findMany",
+      "classification": "DIRECT_TENANT_PRISMA_UNSCOPED_CANDIDATE"
+    },
+    {
+      "file": "modules/menu/sellable-resolution.service.ts",
+      "line": 458,
+      "method": "expandRecipe",
+      "connection": "this.prisma",
+      "model": "inventoryProjection",
+      "operation": "findMany",
+      "classification": "DIRECT_TENANT_PRISMA_UNSCOPED_CANDIDATE"
+    },
+    {
+      "file": "modules/menu/sellable-resolution.service.ts",
+      "line": 532,
+      "method": "unitCost",
+      "connection": "this.prisma",
+      "model": "inventoryProjection",
+      "operation": "findUnique",
+      "classification": "DIRECT_TENANT_PRISMA_UNSCOPED_CANDIDATE"
+    },
+    {
+      "file": "modules/menu/sellable-resolution.service.ts",
+      "line": 541,
+      "method": "unitCost",
+      "connection": "this.prisma",
+      "model": "event",
+      "operation": "findFirst",
+      "classification": "DIRECT_TENANT_PRISMA_UNSCOPED_CANDIDATE"
+    },
+    {
+      "file": "modules/menu/sellable-resolution.service.ts",
+      "line": 561,
+      "method": "unitCost",
+      "connection": "this.prisma",
+      "model": "event",
+      "operation": "findMany",
+      "classification": "DIRECT_TENANT_PRISMA_UNSCOPED_CANDIDATE"
+    },
+    {
+      "file": "modules/menu/sellable-resolution.service.ts",
+      "line": 634,
+      "method": "getCombo",
+      "connection": "this.prisma",
+      "model": "event",
+      "operation": "findMany",
+      "classification": "DIRECT_TENANT_PRISMA_UNSCOPED_CANDIDATE"
+    },
+    {
+      "file": "modules/menu/sellable-resolution.service.ts",
+      "line": 697,
+      "method": "getCategory",
+      "connection": "this.prisma",
+      "model": "event",
+      "operation": "findMany",
+      "classification": "DIRECT_TENANT_PRISMA_UNSCOPED_CANDIDATE"
+    },
+    {
+      "file": "modules/notifications/notifications.service.ts",
+      "line": 21,
+      "method": "createNotification",
+      "connection": "this.prisma",
+      "model": "membership",
+      "operation": "findFirst",
+      "classification": "DIRECT_TENANT_PRISMA_UNSCOPED_CANDIDATE"
+    },
+    {
+      "file": "modules/org/org.service.ts",
+      "line": 20,
+      "method": "requireMembership",
+      "connection": "this.controlPrisma",
+      "model": "controlPrisma",
+      "operation": "$queryRaw",
+      "classification": "CONTROL_PLANE_REVIEW_GRANTS"
+    },
+    {
+      "file": "modules/org/org.service.ts",
+      "line": 45,
+      "method": "updateCurrentTenant",
+      "connection": "this.controlPrisma",
+      "model": "controlPrisma",
+      "operation": "$queryRaw",
+      "classification": "CONTROL_PLANE_REVIEW_GRANTS"
+    },
+    {
+      "file": "modules/org/org.service.ts",
+      "line": 60,
+      "method": "listShops",
+      "connection": "this.controlPrisma",
+      "model": "controlPrisma",
+      "operation": "$queryRaw",
+      "classification": "CONTROL_PLANE_REVIEW_GRANTS"
+    },
+    {
+      "file": "modules/org/org.service.ts",
+      "line": 71,
+      "method": "createShop",
+      "connection": "this.controlPrisma",
+      "model": "controlPrisma",
+      "operation": "$queryRaw",
+      "classification": "CONTROL_PLANE_REVIEW_GRANTS"
+    },
+    {
+      "file": "modules/org/org.service.ts",
+      "line": 90,
+      "method": "updateShop",
+      "connection": "this.controlPrisma",
+      "model": "controlPrisma",
+      "operation": "$queryRaw",
+      "classification": "CONTROL_PLANE_REVIEW_GRANTS"
+    },
+    {
+      "file": "modules/org/team.service.ts",
+      "line": 17,
+      "method": "requireAdmin",
+      "connection": "this.controlPrisma",
+      "model": "controlPrisma",
+      "operation": "$queryRaw",
+      "classification": "CONTROL_PLANE_REVIEW_GRANTS"
+    },
+    {
+      "file": "modules/org/team.service.ts",
+      "line": 28,
+      "method": "listMembers",
+      "connection": "this.controlPrisma",
+      "model": "controlPrisma",
+      "operation": "$queryRaw",
+      "classification": "CONTROL_PLANE_REVIEW_GRANTS"
+    },
+    {
+      "file": "modules/org/team.service.ts",
+      "line": 46,
+      "method": "invite",
+      "connection": "this.controlPrisma",
+      "model": "controlPrisma",
+      "operation": "$queryRaw",
+      "classification": "CONTROL_PLANE_REVIEW_GRANTS"
+    },
+    {
+      "file": "modules/org/team.service.ts",
+      "line": 64,
+      "method": "patchMembership",
+      "connection": "this.controlPrisma",
+      "model": "controlPrisma",
+      "operation": "$queryRaw",
+      "classification": "CONTROL_PLANE_REVIEW_GRANTS"
+    },
+    {
+      "file": "modules/org/team.service.ts",
+      "line": 77,
+      "method": "putShops",
+      "connection": "this.controlPrisma",
+      "model": "controlPrisma",
+      "operation": "$queryRaw",
+      "classification": "CONTROL_PLANE_REVIEW_GRANTS"
+    },
+    {
+      "file": "modules/payment/payment.service.ts",
+      "line": 59,
+      "method": "requireOrderInShop",
+      "connection": "this.prisma",
+      "model": "event",
+      "operation": "findFirst",
+      "classification": "DIRECT_TENANT_PRISMA_UNSCOPED_CANDIDATE"
+    },
+    {
+      "file": "modules/payment/payment.service.ts",
+      "line": 219,
+      "method": "withWebhookTenantScope",
+      "connection": "this.controlPrisma",
+      "model": "controlPrisma",
+      "operation": "$queryRaw",
+      "classification": "CONTROL_PLANE_REVIEW_GRANTS"
+    },
+    {
+      "file": "modules/payment/payment.service.ts",
+      "line": 263,
+      "method": "handleMpesaCallback",
+      "connection": "this.controlPrisma",
+      "model": "controlPrisma",
+      "operation": "$queryRaw",
+      "classification": "CONTROL_PLANE_REVIEW_GRANTS"
+    },
+    {
+      "file": "modules/payment/payment.service.ts",
+      "line": 431,
+      "method": "handleStripeWebhook",
+      "connection": "this.prisma",
+      "model": "event",
+      "operation": "findFirst",
+      "classification": "DIRECT_TENANT_PRISMA_UNSCOPED_CANDIDATE"
+    },
+    {
+      "file": "modules/pos/pos.service.ts",
+      "line": 653,
+      "method": "assertSufficientStock",
+      "connection": "this.prisma",
+      "model": "inventoryProjection",
+      "operation": "findMany",
+      "classification": "DIRECT_TENANT_PRISMA_UNSCOPED_CANDIDATE"
+    },
+    {
+      "file": "modules/pos/pos.service.ts",
+      "line": 681,
+      "method": "resolveItemUnit",
+      "connection": "this.prisma",
+      "model": "item",
+      "operation": "findUnique",
+      "classification": "DIRECT_TENANT_PRISMA_UNSCOPED_CANDIDATE"
+    },
+    {
+      "file": "modules/pos/pos.service.ts",
+      "line": 894,
+      "method": "resolveRecipeDeductions",
+      "connection": "this.prisma",
+      "model": "recipe",
+      "operation": "findFirst",
+      "classification": "DIRECT_TENANT_PRISMA_UNSCOPED_CANDIDATE"
+    },
+    {
+      "file": "modules/pos/pos.service.ts",
+      "line": 927,
+      "method": "listOrders",
+      "connection": "this.prisma",
+      "model": "event",
+      "operation": "findMany",
+      "classification": "DIRECT_TENANT_PRISMA_UNSCOPED_CANDIDATE"
+    },
+    {
+      "file": "modules/pos/pos.service.ts",
+      "line": 1025,
+      "method": "getOrder",
+      "connection": "this.prisma",
+      "model": "event",
+      "operation": "findMany",
+      "classification": "DIRECT_TENANT_PRISMA_UNSCOPED_CANDIDATE"
+    },
+    {
+      "file": "modules/production/pre-prep.service.ts",
+      "line": 67,
+      "method": "run",
+      "connection": "this.prisma",
+      "model": "inventoryProjection",
+      "operation": "findUnique",
+      "classification": "DIRECT_TENANT_PRISMA_UNSCOPED_CANDIDATE"
+    },
+    {
+      "file": "modules/production/production.service.ts",
+      "line": 158,
+      "method": "getProductionTrace",
+      "connection": "this.prisma",
+      "model": "productionInput",
+      "operation": "findMany",
+      "classification": "DIRECT_TENANT_PRISMA_UNSCOPED_CANDIDATE"
+    },
+    {
+      "file": "modules/production/production.service.ts",
+      "line": 165,
+      "method": "getProductionTrace",
+      "connection": "this.prisma",
+      "model": "inventoryBatch",
+      "operation": "findMany",
+      "classification": "DIRECT_TENANT_PRISMA_UNSCOPED_CANDIDATE"
+    },
+    {
+      "file": "modules/production/production.service.ts",
+      "line": 184,
+      "method": "getRawBatchTrace",
+      "connection": "this.prisma",
+      "model": "inventoryBatch",
+      "operation": "findFirst",
+      "classification": "DIRECT_TENANT_PRISMA_UNSCOPED_CANDIDATE"
+    },
+    {
+      "file": "modules/production/production.service.ts",
+      "line": 189,
+      "method": "getRawBatchTrace",
+      "connection": "this.prisma",
+      "model": "productionInput",
+      "operation": "findMany",
+      "classification": "DIRECT_TENANT_PRISMA_UNSCOPED_CANDIDATE"
+    },
+    {
+      "file": "modules/production/production.service.ts",
+      "line": 194,
+      "method": "getRawBatchTrace",
+      "connection": "this.prisma",
+      "model": "inventoryBatch",
+      "operation": "findMany",
+      "classification": "DIRECT_TENANT_PRISMA_UNSCOPED_CANDIDATE"
+    },
+    {
+      "file": "modules/production/production.service.ts",
+      "line": 752,
+      "method": "resolveInventoryUnitCost",
+      "connection": "this.prisma",
+      "model": "inventoryProjection",
+      "operation": "findUnique",
+      "classification": "DIRECT_TENANT_PRISMA_UNSCOPED_CANDIDATE"
+    },
+    {
+      "file": "modules/production/production.service.ts",
+      "line": 805,
+      "method": "assertSufficientStock",
+      "connection": "this.prisma",
+      "model": "inventoryProjection",
+      "operation": "findUnique",
+      "classification": "DIRECT_TENANT_PRISMA_UNSCOPED_CANDIDATE"
+    },
+    {
+      "file": "modules/production/production.service.ts",
+      "line": 811,
+      "method": "assertSufficientStock",
+      "connection": "this.prisma",
+      "model": "inventoryBatch",
+      "operation": "findMany",
+      "classification": "DIRECT_TENANT_PRISMA_UNSCOPED_CANDIDATE"
+    },
+    {
+      "file": "modules/production/production.service.ts",
+      "line": 847,
+      "method": "resolveStartContext",
+      "connection": "this.prisma",
+      "model": "event",
+      "operation": "findFirst",
+      "classification": "DIRECT_TENANT_PRISMA_UNSCOPED_CANDIDATE"
+    },
+    {
+      "file": "modules/production/production.service.ts",
+      "line": 1104,
+      "method": "prePrep",
+      "connection": "this.prisma",
+      "model": "inventoryProjection",
+      "operation": "findUnique",
+      "classification": "DIRECT_TENANT_PRISMA_UNSCOPED_CANDIDATE"
+    },
+    {
+      "file": "modules/received/received.service.ts",
+      "line": 169,
+      "method": "ensureItemExists",
+      "connection": "this.prisma",
+      "model": "item",
+      "operation": "findUnique",
+      "classification": "DIRECT_TENANT_PRISMA_UNSCOPED_CANDIDATE"
+    },
+    {
+      "file": "modules/received/received.service.ts",
+      "line": 183,
+      "method": "ensureItemExists",
+      "connection": "this.prisma",
+      "model": "item",
+      "operation": "create",
+      "classification": "DIRECT_TENANT_PRISMA_UNSCOPED_CANDIDATE"
+    },
+    {
+      "file": "modules/recipe/recipe-costing.service.ts",
+      "line": 67,
+      "method": "computeBatchCost",
+      "connection": "this.prisma",
+      "model": "item",
+      "operation": "findFirst",
+      "classification": "DIRECT_TENANT_PRISMA_UNSCOPED_CANDIDATE"
+    },
+    {
+      "file": "modules/recipe/recipe-costing.service.ts",
+      "line": 139,
+      "method": "getItemUnitCost",
+      "connection": "this.prisma",
+      "model": "inventoryProjection",
+      "operation": "findUnique",
+      "classification": "DIRECT_TENANT_PRISMA_UNSCOPED_CANDIDATE"
+    },
+    {
+      "file": "modules/recipe/recipe-costing.service.ts",
+      "line": 153,
+      "method": "getItemUnitCost",
+      "connection": "this.prisma",
+      "model": "event",
+      "operation": "findMany",
+      "classification": "DIRECT_TENANT_PRISMA_UNSCOPED_CANDIDATE"
+    },
+    {
+      "file": "modules/recipe/recipe-costing.service.ts",
+      "line": 195,
+      "method": "getItemUnitCosts",
+      "connection": "this.prisma",
+      "model": "inventoryProjection",
+      "operation": "findMany",
+      "classification": "DIRECT_TENANT_PRISMA_UNSCOPED_CANDIDATE"
+    },
+    {
+      "file": "modules/recipe/recipe-costing.service.ts",
+      "line": 214,
+      "method": "getItemUnitCosts",
+      "connection": "this.prisma",
+      "model": "event",
+      "operation": "findMany",
+      "classification": "DIRECT_TENANT_PRISMA_UNSCOPED_CANDIDATE"
+    },
+    {
+      "file": "modules/recipe/recipe.service.ts",
+      "line": 96,
+      "method": "listRecipes",
+      "connection": "this.prisma",
+      "model": "recipe",
+      "operation": "findMany",
+      "classification": "DIRECT_TENANT_PRISMA_UNSCOPED_CANDIDATE"
+    },
+    {
+      "file": "modules/recipe/recipe.service.ts",
+      "line": 161,
+      "method": "listCategories",
+      "connection": "this.prisma",
+      "model": "recipe",
+      "operation": "findMany",
+      "classification": "DIRECT_TENANT_PRISMA_UNSCOPED_CANDIDATE"
+    },
+    {
+      "file": "modules/recipe/recipe.service.ts",
+      "line": 180,
+      "method": "getRecipeById",
+      "connection": "this.prisma",
+      "model": "recipe",
+      "operation": "findFirst",
+      "classification": "DIRECT_TENANT_PRISMA_UNSCOPED_CANDIDATE"
+    },
+    {
+      "file": "modules/recipe/recipe.service.ts",
+      "line": 241,
+      "method": "getRecipeByItemId",
+      "connection": "this.prisma",
+      "model": "recipe",
+      "operation": "findFirst",
+      "classification": "DIRECT_TENANT_PRISMA_UNSCOPED_CANDIDATE"
+    },
+    {
+      "file": "modules/recipe/recipe.service.ts",
+      "line": 294,
+      "method": "loadStockMap",
+      "connection": "this.prisma",
+      "model": "inventoryProjection",
+      "operation": "findMany",
+      "classification": "DIRECT_TENANT_PRISMA_UNSCOPED_CANDIDATE"
+    },
+    {
+      "file": "modules/recipe/recipe.service.ts",
+      "line": 425,
+      "method": "createRecipe",
+      "connection": "this.prisma",
+      "model": "recipe",
+      "operation": "findFirst",
+      "classification": "DIRECT_TENANT_PRISMA_UNSCOPED_CANDIDATE"
+    },
+    {
+      "file": "modules/recipe/recipe.service.ts",
+      "line": 541,
+      "method": "createRecipe",
+      "connection": "this.prisma",
+      "model": "recipe",
+      "operation": "create",
+      "classification": "DIRECT_TENANT_PRISMA_UNSCOPED_CANDIDATE"
+    },
+    {
+      "file": "modules/recipe/recipe.service.ts",
+      "line": 659,
+      "method": "addIngredient",
+      "connection": "this.prisma",
+      "model": "recipe",
+      "operation": "findFirst",
+      "classification": "DIRECT_TENANT_PRISMA_UNSCOPED_CANDIDATE"
+    },
+    {
+      "file": "modules/recipe/recipe.service.ts",
+      "line": 670,
+      "method": "addIngredient",
+      "connection": "this.prisma",
+      "model": "recipeIngredient",
+      "operation": "create",
+      "classification": "DIRECT_TENANT_PRISMA_UNSCOPED_CANDIDATE"
+    },
+    {
+      "file": "modules/recipe/recipe.service.ts",
+      "line": 710,
+      "method": "addOutput",
+      "connection": "this.prisma",
+      "model": "recipe",
+      "operation": "findFirst",
+      "classification": "DIRECT_TENANT_PRISMA_UNSCOPED_CANDIDATE"
+    },
+    {
+      "file": "modules/recipe/recipe.service.ts",
+      "line": 738,
+      "method": "addOutput",
+      "connection": "this.prisma",
+      "model": "recipeOutput",
+      "operation": "updateMany",
+      "classification": "DIRECT_TENANT_PRISMA_UNSCOPED_CANDIDATE"
+    },
+    {
+      "file": "modules/recipe/recipe.service.ts",
+      "line": 744,
+      "method": "addOutput",
+      "connection": "this.prisma",
+      "model": "recipeOutput",
+      "operation": "create",
+      "classification": "DIRECT_TENANT_PRISMA_UNSCOPED_CANDIDATE"
+    },
+    {
+      "file": "modules/recipe/recipe.service.ts",
+      "line": 793,
+      "method": "updateRecipe",
+      "connection": "this.prisma",
+      "model": "recipe",
+      "operation": "findFirst",
+      "classification": "DIRECT_TENANT_PRISMA_UNSCOPED_CANDIDATE"
+    },
+    {
+      "file": "modules/recipe/recipe.service.ts",
+      "line": 904,
+      "method": "updateRecipe",
+      "connection": "this.prisma",
+      "model": "prisma",
+      "operation": "$transaction",
+      "classification": "DIRECT_TENANT_PRISMA_UNSCOPED_CANDIDATE"
+    },
+    {
+      "file": "modules/recipe/recipe.service.ts",
+      "line": 1019,
+      "method": "getRecipeIngredients",
+      "connection": "this.prisma",
+      "model": "recipe",
+      "operation": "findFirst",
+      "classification": "DIRECT_TENANT_PRISMA_UNSCOPED_CANDIDATE"
+    },
+    {
+      "file": "modules/recipe/recipe.service.ts",
+      "line": 1053,
+      "method": "ensureItemExists",
+      "connection": "this.prisma",
+      "model": "item",
+      "operation": "findUnique",
+      "classification": "DIRECT_TENANT_PRISMA_UNSCOPED_CANDIDATE"
+    },
+    {
+      "file": "modules/recipe/recipe.service.ts",
+      "line": 1069,
+      "method": "ensureItemExists",
+      "connection": "this.prisma",
+      "model": "item",
+      "operation": "create",
+      "classification": "DIRECT_TENANT_PRISMA_UNSCOPED_CANDIDATE"
+    },
+    {
+      "file": "modules/refill/refill.service.ts",
+      "line": 113,
+      "method": "getPending",
+      "connection": "this.prisma",
+      "model": "inventoryProjection",
+      "operation": "findMany",
+      "classification": "DIRECT_TENANT_PRISMA_UNSCOPED_CANDIDATE"
+    },
+    {
+      "file": "modules/refill/refill.service.ts",
+      "line": 275,
+      "method": "getDetail",
+      "connection": "this.prisma",
+      "model": "item",
+      "operation": "findUnique",
+      "classification": "DIRECT_TENANT_PRISMA_UNSCOPED_CANDIDATE"
+    },
+    {
+      "file": "modules/refill/refill.service.ts",
+      "line": 297,
+      "method": "getDetail",
+      "connection": "this.prisma",
+      "model": "inventoryProjection",
+      "operation": "findUnique",
+      "classification": "DIRECT_TENANT_PRISMA_UNSCOPED_CANDIDATE"
+    },
+    {
+      "file": "modules/refill/refill.service.ts",
+      "line": 479,
+      "method": "issueRefill",
+      "connection": "this.prisma",
+      "model": "item",
+      "operation": "findUnique",
+      "classification": "DIRECT_TENANT_PRISMA_UNSCOPED_CANDIDATE"
+    },
+    {
+      "file": "modules/refill/refill.service.ts",
+      "line": 497,
+      "method": "issueRefill",
+      "connection": "this.prisma",
+      "model": "inventoryProjection",
+      "operation": "findUnique",
+      "classification": "DIRECT_TENANT_PRISMA_UNSCOPED_CANDIDATE"
+    },
+    {
+      "file": "modules/refill/refill.service.ts",
+      "line": 575,
+      "method": "suggestQtyForItem",
+      "connection": "this.prisma",
+      "model": "inventoryProjection",
+      "operation": "findUnique",
+      "classification": "DIRECT_TENANT_PRISMA_UNSCOPED_CANDIDATE"
+    },
+    {
+      "file": "modules/trace/trace.service.ts",
+      "line": 123,
+      "method": "search",
+      "connection": "this.prisma",
+      "model": "event",
+      "operation": "findMany",
+      "classification": "DIRECT_TENANT_PRISMA_UNSCOPED_CANDIDATE"
+    },
+    {
+      "file": "modules/trace/trace.service.ts",
+      "line": 145,
+      "method": "search",
+      "connection": "this.prisma",
+      "model": "event",
+      "operation": "findMany",
+      "classification": "DIRECT_TENANT_PRISMA_UNSCOPED_CANDIDATE"
+    },
+    {
+      "file": "modules/trace/trace.service.ts",
+      "line": 283,
+      "method": "forItem",
+      "connection": "this.prisma",
+      "model": "event",
+      "operation": "findMany",
+      "classification": "DIRECT_TENANT_PRISMA_UNSCOPED_CANDIDATE"
+    },
+    {
+      "file": "modules/trace/trace.service.ts",
+      "line": 304,
+      "method": "forItem",
+      "connection": "this.prisma",
+      "model": "event",
+      "operation": "findMany",
+      "classification": "DIRECT_TENANT_PRISMA_UNSCOPED_CANDIDATE"
+    },
+    {
+      "file": "modules/trace/trace.service.ts",
+      "line": 321,
+      "method": "forItem",
+      "connection": "this.prisma",
+      "model": "inventoryProjection",
+      "operation": "findUnique",
+      "classification": "DIRECT_TENANT_PRISMA_UNSCOPED_CANDIDATE"
+    },
+    {
+      "file": "modules/trace/trace.service.ts",
+      "line": 357,
+      "method": "forItem",
+      "connection": "this.prisma",
+      "model": "inventoryProjection",
+      "operation": "findUnique",
+      "classification": "DIRECT_TENANT_PRISMA_UNSCOPED_CANDIDATE"
+    },
+    {
+      "file": "modules/trace/trace.service.ts",
+      "line": 382,
+      "method": "resolveItemIds",
+      "connection": "this.prisma",
+      "model": "item",
+      "operation": "findMany",
+      "classification": "DIRECT_TENANT_PRISMA_UNSCOPED_CANDIDATE"
+    },
+    {
+      "file": "modules/trace/trace.service.ts",
+      "line": 398,
+      "method": "resolveItemIds",
+      "connection": "this.prisma",
+      "model": "inventoryProjection",
+      "operation": "findMany",
+      "classification": "DIRECT_TENANT_PRISMA_UNSCOPED_CANDIDATE"
+    },
+    {
+      "file": "modules/users/users.service.ts",
+      "line": 43,
+      "method": "findByEmail",
+      "connection": "this.prisma",
+      "model": "user",
+      "operation": "findUnique",
+      "classification": "DIRECT_TENANT_PRISMA_UNSCOPED_CANDIDATE"
+    },
+    {
+      "file": "modules/users/users.service.ts",
+      "line": 49,
+      "method": "findByEmailSafe",
+      "connection": "this.prisma",
+      "model": "user",
+      "operation": "findUnique",
+      "classification": "DIRECT_TENANT_PRISMA_UNSCOPED_CANDIDATE"
+    },
+    {
+      "file": "modules/users/users.service.ts",
+      "line": 56,
+      "method": "findById",
+      "connection": "this.prisma",
+      "model": "user",
+      "operation": "findUnique",
+      "classification": "DIRECT_TENANT_PRISMA_UNSCOPED_CANDIDATE"
+    },
+    {
+      "file": "modules/users/users.service.ts",
+      "line": 64,
+      "method": "findByIdInTenant",
+      "connection": "this.prisma",
+      "model": "user",
+      "operation": "findFirst",
+      "classification": "DIRECT_TENANT_PRISMA_UNSCOPED_CANDIDATE"
+    },
+    {
+      "file": "modules/users/users.service.ts",
+      "line": 85,
+      "method": "create",
+      "connection": "this.prisma",
+      "model": "shop",
+      "operation": "findFirst",
+      "classification": "DIRECT_TENANT_PRISMA_UNSCOPED_CANDIDATE"
+    },
+    {
+      "file": "modules/users/users.service.ts",
+      "line": 97,
+      "method": "create",
+      "connection": "this.prisma",
+      "model": "prisma",
+      "operation": "$transaction",
+      "classification": "DIRECT_TENANT_PRISMA_UNSCOPED_CANDIDATE"
+    },
+    {
+      "file": "modules/users/users.service.ts",
+      "line": 156,
+      "method": "findAll",
+      "connection": "this.prisma",
+      "model": "user",
+      "operation": "findMany",
+      "classification": "DIRECT_TENANT_PRISMA_UNSCOPED_CANDIDATE"
+    },
+    {
+      "file": "modules/users/users.service.ts",
+      "line": 201,
+      "method": "changeRole",
+      "connection": "this.prisma",
+      "model": "membership",
+      "operation": "findFirst",
+      "classification": "DIRECT_TENANT_PRISMA_UNSCOPED_CANDIDATE"
+    },
+    {
+      "file": "modules/users/users.service.ts",
+      "line": 229,
+      "method": "changeRole",
+      "connection": "this.prisma",
+      "model": "membership",
+      "operation": "update",
+      "classification": "DIRECT_TENANT_PRISMA_UNSCOPED_CANDIDATE"
+    },
+    {
+      "file": "modules/variance/variance-engine.service.ts",
+      "line": 88,
+      "method": "computeFromProductionFinish",
+      "connection": "this.prisma",
+      "model": "recipe",
+      "operation": "findFirst",
+      "classification": "DIRECT_TENANT_PRISMA_UNSCOPED_CANDIDATE"
+    },
+    {
+      "file": "modules/variance/variance-engine.service.ts",
+      "line": 175,
+      "method": "loadIngredientsFromEvents",
+      "connection": "this.prisma",
+      "model": "event",
+      "operation": "findMany",
+      "classification": "DIRECT_TENANT_PRISMA_UNSCOPED_CANDIDATE"
+    },
+    {
+      "file": "modules/variance/variance-engine.service.ts",
+      "line": 192,
+      "method": "loadIngredientsFromEvents",
+      "connection": "this.prisma",
+      "model": "event",
+      "operation": "findMany",
+      "classification": "DIRECT_TENANT_PRISMA_UNSCOPED_CANDIDATE"
+    },
+    {
+      "file": "modules/variance/variance.service.ts",
+      "line": 95,
+      "method": "listBatches",
+      "connection": "this.prisma",
+      "model": "event",
+      "operation": "findMany",
+      "classification": "DIRECT_TENANT_PRISMA_UNSCOPED_CANDIDATE"
+    },
+    {
+      "file": "modules/variance/variance.service.ts",
+      "line": 187,
+      "method": "getBatch",
+      "connection": "this.prisma",
+      "model": "event",
+      "operation": "findMany",
+      "classification": "DIRECT_TENANT_PRISMA_UNSCOPED_CANDIDATE"
+    },
+    {
+      "file": "modules/waste/waste.service.ts",
+      "line": 154,
+      "method": "recordWaste",
+      "connection": "this.prisma",
+      "model": "inventoryBatch",
+      "operation": "findFirst",
+      "classification": "DIRECT_TENANT_PRISMA_UNSCOPED_CANDIDATE"
+    },
+    {
+      "file": "modules/waste/waste.service.ts",
+      "line": 179,
+      "method": "recordWaste",
+      "connection": "this.prisma",
+      "model": "item",
+      "operation": "findUnique",
+      "classification": "DIRECT_TENANT_PRISMA_UNSCOPED_CANDIDATE"
+    },
+    {
+      "file": "modules/waste/waste.service.ts",
+      "line": 296,
+      "method": "listExpiredCandidates",
+      "connection": "this.prisma",
+      "model": "inventoryBatch",
+      "operation": "findMany",
+      "classification": "DIRECT_TENANT_PRISMA_UNSCOPED_CANDIDATE"
+    },
+    {
+      "file": "modules/waste/waste.service.ts",
+      "line": 385,
+      "method": "writeOffExpired",
+      "connection": "this.prisma",
+      "model": "inventoryBatch",
+      "operation": "findFirst",
+      "classification": "DIRECT_TENANT_PRISMA_UNSCOPED_CANDIDATE"
+    },
+    {
+      "file": "modules/waste/waste.service.ts",
+      "line": 431,
+      "method": "writeOffExpired",
+      "connection": "this.prisma",
+      "model": "inventoryBatch",
+      "operation": "findFirst",
+      "classification": "DIRECT_TENANT_PRISMA_UNSCOPED_CANDIDATE"
+    },
+    {
+      "file": "modules/waste/waste.service.ts",
+      "line": 449,
+      "method": "writeOffExpired",
+      "connection": "this.prisma",
+      "model": "inventoryProjection",
+      "operation": "updateMany",
+      "classification": "DIRECT_TENANT_PRISMA_UNSCOPED_CANDIDATE"
+    },
+    {
+      "file": "modules/waste/waste.service.ts",
+      "line": 488,
+      "method": "resolveWasteCost",
+      "connection": "this.prisma",
+      "model": "inventoryProjection",
+      "operation": "findUnique",
+      "classification": "DIRECT_TENANT_PRISMA_UNSCOPED_CANDIDATE"
+    },
+    {
+      "file": "modules/waste/waste.service.ts",
+      "line": 520,
+      "method": "sumPurchasesInRange",
+      "connection": "this.prisma",
+      "model": "event",
+      "operation": "findMany",
+      "classification": "DIRECT_TENANT_PRISMA_UNSCOPED_CANDIDATE"
+    },
+    {
+      "file": "modules/waste/waste.service.ts",
+      "line": 578,
+      "method": "getWasteAnalytics",
+      "connection": "this.prisma",
+      "model": "event",
+      "operation": "findMany",
+      "classification": "DIRECT_TENANT_PRISMA_UNSCOPED_CANDIDATE"
+    },
+    {
+      "file": "modules/waste/waste.service.ts",
+      "line": 626,
+      "method": "getWasteAnalytics",
+      "connection": "this.prisma",
+      "model": "inventoryProjection",
+      "operation": "findMany",
+      "classification": "DIRECT_TENANT_PRISMA_UNSCOPED_CANDIDATE"
+    },
+    {
+      "file": "modules/waste/waste.service.ts",
+      "line": 705,
+      "method": "getWasteAnalytics",
+      "connection": "this.prisma",
+      "model": "item",
+      "operation": "findMany",
+      "classification": "DIRECT_TENANT_PRISMA_UNSCOPED_CANDIDATE"
+    },
+    {
+      "file": "modules/waste/waste.service.ts",
+      "line": 796,
+      "method": "listEvents",
+      "connection": "this.prisma",
+      "model": "event",
+      "operation": "findMany",
+      "classification": "DIRECT_TENANT_PRISMA_UNSCOPED_CANDIDATE"
+    },
+    {
+      "file": "modules/waste/waste.service.ts",
+      "line": 851,
+      "method": "getEvent",
+      "connection": "this.prisma",
+      "model": "event",
+      "operation": "findFirst",
+      "classification": "DIRECT_TENANT_PRISMA_UNSCOPED_CANDIDATE"
+    }
+  ]
+}

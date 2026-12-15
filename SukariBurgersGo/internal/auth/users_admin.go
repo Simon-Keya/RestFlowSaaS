@@ -2,8 +2,6 @@ package auth
 
 import (
 	"context"
-
-	"github.com/restflow/api-go/internal/tenantdb"
 	"strings"
 	"time"
 
@@ -25,7 +23,7 @@ func (s *Service) ListUsers(ctx context.Context, shopID string) ([]PublicUser, e
 	if shopID == "" {
 		return nil, apperrors.Forbidden("shop identity required")
 	}
-	rows, err := tenantdb.Query(ctx, s.pool, `
+	rows, err := s.pool.Query(ctx, `
 		SELECT id, email, name, role, shop_id, is_active, created_at
 		FROM users WHERE shop_id = $1 ORDER BY created_at DESC`, shopID)
 	if err != nil {
@@ -51,7 +49,7 @@ func (s *Service) ListUsers(ctx context.Context, shopID string) ([]PublicUser, e
 func (s *Service) GetUser(ctx context.Context, shopID, userID string) (*PublicUser, error) {
 	var u PublicUser
 	var role string
-	err := tenantdb.QueryRow(ctx, s.pool, `
+	err := s.pool.QueryRow(ctx, `
 		SELECT id, email, name, role, shop_id, is_active, created_at
 		FROM users WHERE id = $1 AND shop_id = $2`, userID, shopID).
 		Scan(&u.ID, &u.Email, &u.Name, &role, &u.ShopID, &u.IsActive, &u.CreatedAt)
@@ -68,7 +66,7 @@ func (s *Service) UpdateRole(ctx context.Context, shopID, userID, newRole string
 	default:
 		return nil, apperrors.BadRequest("invalid role")
 	}
-	tag, err := tenantdb.Exec(ctx, s.pool, `
+	tag, err := s.pool.Exec(ctx, `
 		UPDATE users SET role = $1, updated_at = $2 WHERE id = $3 AND shop_id = $4`,
 		newRole, time.Now().UTC(), userID, shopID)
 	if err != nil {

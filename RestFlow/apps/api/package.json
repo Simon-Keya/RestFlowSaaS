@@ -21,7 +21,9 @@
     "prisma:generate": "prisma generate",
     "prisma:push": "prisma db push",
     "postinstall": "prisma generate",
-    "inventory:reconcile-batches": "ts-node scripts/reconcile-opening-batches.ts"
+    "inventory:reconcile-batches": "ts-node scripts/reconcile-opening-batches.ts",
+    "audit:prisma-scope": "node scripts/audit-prisma-scope-detailed.cjs",
+    "check:prisma-scope-baseline": "node scripts/audit-prisma-scope-detailed.cjs && node scripts/check-prisma-scope-baseline.cjs"
   },
   "dependencies": {
     "@nestjs/bull": "^11.0.4",

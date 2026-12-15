@@ -1,25 +1,16 @@
 import { PendingAction } from './queueManager';
 
-/**
- * Offline conflict classification. `merge` means preserve the operation for
- * explicit operator review; it never means silently overwrite server data.
- */
 export class ConflictResolver {
-  static resolve(localAction: PendingAction, serverError: any): 'retry' | 'discard' | 'merge' {
-    const status = serverError?.response?.status;
-
-    // Business/authorization/validation conflicts are not safe to replay or
-    // discard automatically. Keep the original action for manual resolution.
-    if ([400, 403, 404, 409, 422].includes(status)) return 'merge';
-
-    // Network errors and transient server failures may be retried with the
-    // same persisted idempotency key. QueueManager eventually dead-letters
-    // exhausted retries without deleting their payload.
-    if (!serverError?.response || status >= 500 || status === 408 || status === 429) {
-      return localAction.retries >= 5 ? 'discard' : 'retry';
-    }
-
-    // Other unexpected client errors need review rather than blind replay.
-    return 'merge';
+  /**
+   * Classify failures without silently discarding an offline business action.
+   * A 409 may mean stock contention or a stale state, not an idempotent replay.
+   * The sync service owns bounded retries and moves exhausted actions to the
+   * dead-letter queue for explicit operator recovery.
+   */
+  static resolve(_localAction: PendingAction, serverError: any): 'retry' | 'discard' | 'merge' {
+    if (serverError?.response?.status === 409) return 'merge';
+    if (!serverError?.response) return 'retry';
+    if (serverError.response.status >= 400 && serverError.response.status < 500) return 'merge';
+    return 'retry';
   }
 }

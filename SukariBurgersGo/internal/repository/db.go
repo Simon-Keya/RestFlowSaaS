@@ -93,3 +93,46 @@ func NewWorkerPool(ctx context.Context, cfg *config.Config) (*pgxpool.Pool, erro
 	}
 	return pool, nil
 }
+
+// NewControlPlanePool creates a separately credentialed pool for trusted
+// control-plane lookups and durable job-control operations. Production must
+// provide CONTROL_DATABASE_URL backed by a narrowly scoped control-plane role;
+// it must not reuse the tenant application credential.
+func NewControlPlanePool(ctx context.Context, cfg *config.Config) (*pgxpool.Pool, error) {
+	dbURL := strings.TrimSpace(cfg.ControlDatabaseURL)
+	if cfg.IsProduction() && dbURL != "" && strings.TrimSpace(cfg.DatabaseURL) == dbURL {
+		return nil, fmt.Errorf("CONTROL_DATABASE_URL must use a distinct least-privilege credential from DATABASE_URL")
+	}
+	if dbURL == "" {
+		if cfg.IsProduction() {
+			return nil, fmt.Errorf("CONTROL_DATABASE_URL is required in production for privileged worker control-plane access")
+		}
+		dbURL = cfg.DatabaseURL
+	}
+	if cfg.IsProduction() && !strings.Contains(dbURL, "sslmode=") {
+		if strings.Contains(dbURL, "?") {
+			dbURL += "&sslmode=require"
+		} else {
+			dbURL += "?sslmode=require"
+		}
+	}
+	poolCfg, err := pgxpool.ParseConfig(dbURL)
+	if err != nil {
+		return nil, fmt.Errorf("parse control-plane database url: %w", err)
+	}
+	poolCfg.ConnConfig.DefaultQueryExecMode = pgx.QueryExecModeSimpleProtocol
+	poolCfg.MaxConns = 2
+	poolCfg.MinConns = 0
+	poolCfg.MaxConnLifetime = 30 * time.Minute
+	poolCfg.MaxConnIdleTime = 5 * time.Minute
+	poolCfg.HealthCheckPeriod = 30 * time.Second
+	pool, err := pgxpool.NewWithConfig(ctx, poolCfg)
+	if err != nil {
+		return nil, fmt.Errorf("create control-plane pool: %w", err)
+	}
+	if err := pool.Ping(ctx); err != nil {
+		pool.Close()
+		return nil, fmt.Errorf("ping control-plane database: %w", err)
+	}
+	return pool, nil
+}

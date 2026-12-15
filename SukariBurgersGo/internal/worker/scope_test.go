@@ -37,6 +37,14 @@ func TestRequireJobShopIDRejectsConflictingPayloadScope(t *testing.T) {
 func TestRequireJobShopIDRejectsPayloadOnlyScope(t *testing.T) {
 	_, err := requireJobShopID(&Job{Type: TypeReportExport, Payload: map[string]interface{}{"shop_id": "shop-789"}})
 	if err == nil {
-		t.Fatal("expected payload-only shop scope to be rejected")
+		t.Fatal("expected payload-only tenant scope to be rejected")
+	}
+}
+
+func TestRequireJobShopIDRejectsWildcardScope(t *testing.T) {
+	shopID := "*"
+	_, err := requireJobShopID(&Job{Type: TypeFullProjectionRebuild, ShopID: &shopID})
+	if err == nil {
+		t.Fatal("expected wildcard tenant scope to be rejected")
 	}
 }

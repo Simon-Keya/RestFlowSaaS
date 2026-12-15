@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"github.com/restflow/api-go/internal/tenant"
-	"github.com/restflow/api-go/internal/tenantdb"
 	"time"
 
 	"github.com/google/uuid"
@@ -51,7 +50,7 @@ func (s *Service) Summary(ctx context.Context, shopID string, from, to time.Time
 	todayOrders := 0
 	if len(keys) > 0 {
 		var salesStr string
-		_ = tenantdb.QueryRow(ctx, s.pool, `
+		_ = s.pool.QueryRow(ctx, `
 			SELECT COALESCE(SUM(total_sales),0)::text, COALESCE(SUM(total_orders),0)::int
 			FROM "SalesProjection"
 			WHERE shop_id = $1 AND period = ANY($2)`, shopID, keys).Scan(&salesStr, &todayOrders)
@@ -64,7 +63,7 @@ func (s *Service) Summary(ctx context.Context, shopID string, from, to time.Time
 	nearExpiry, _ := s.countNearExpiry(ctx, shopID)
 
 	var openApprovals int
-	_ = tenantdb.QueryRow(ctx, s.pool, `
+	_ = s.pool.QueryRow(ctx, `
 		SELECT COUNT(*)::int FROM "Event"
 		WHERE shop_id = $1 AND approved_by_id IS NULL
 		  AND event_type = ANY($2)
@@ -92,7 +91,7 @@ func (s *Service) Summary(ctx context.Context, shopID string, from, to time.Time
 // Nest: reorder_point > 0 required; exclude finished/production/fg categories.
 func (s *Service) countLowStock(ctx context.Context, shopID string) (int, error) {
 	var n int
-	err := tenantdb.QueryRow(ctx, s.pool, `
+	err := s.pool.QueryRow(ctx, `
 		SELECT COUNT(*)::int
 		FROM "InventoryProjection" p
 		INNER JOIN "Item" i ON i.item_id = p.item_id
@@ -105,7 +104,7 @@ func (s *Service) countLowStock(ctx context.Context, shopID string) (int, error)
 
 func (s *Service) countNearExpiry(ctx context.Context, shopID string) (int, error) {
 	var n int
-	err := tenantdb.QueryRow(ctx, s.pool, `
+	err := s.pool.QueryRow(ctx, `
 		SELECT COUNT(*)::int FROM "InventoryProjection" p
 		LEFT JOIN "Item" i ON i.item_id = p.item_id
 		WHERE p.shop_id = $1
@@ -135,7 +134,7 @@ func (s *Service) KPIs(ctx context.Context, shopID string, from, to time.Time) (
 	periodRevenue := 0.0
 	if len(keys) > 0 {
 		var salesStr string
-		_ = tenantdb.QueryRow(ctx, s.pool, `
+		_ = s.pool.QueryRow(ctx, `
 			SELECT COALESCE(SUM(total_sales),0)::text FROM "SalesProjection"
 			WHERE shop_id = $1 AND period = ANY($2)`, shopID, keys).Scan(&salesStr)
 		if m, e := money.New(salesStr); e == nil {
@@ -154,7 +153,7 @@ func (s *Service) KPIs(ctx context.Context, shopID string, from, to time.Time) (
 	}
 
 	var invStr string
-	_ = tenantdb.QueryRow(ctx, s.pool, `
+	_ = s.pool.QueryRow(ctx, `
 		SELECT COALESCE(SUM(total_value),0)::text FROM "InventoryProjection" WHERE shop_id = $1`, shopID).Scan(&invStr)
 	invValue := 0.0
 	if m, e := money.New(invStr); e == nil {
@@ -199,7 +198,7 @@ func (s *Service) KPIs(ctx context.Context, shopID string, from, to time.Time) (
 
 func (s *Service) sumWasteInRange(ctx context.Context, shopID string, from, to time.Time) float64 {
 	var totalStr string
-	_ = tenantdb.QueryRow(ctx, s.pool, `
+	_ = s.pool.QueryRow(ctx, `
 		SELECT COALESCE(SUM(COALESCE(total_cost,0)),0)::text FROM "Event"
 		WHERE shop_id = $1
 		  AND event_type IN ('waste_recorded','waste','WASTE_RECORDED')
@@ -216,7 +215,7 @@ func (s *Service) sumConsumptionValue(ctx context.Context, shopID string, from, 
 }
 
 func (s *Service) sumCogsFromEvents(ctx context.Context, shopID string, from, to time.Time) float64 {
-	rows, err := tenantdb.Query(ctx, s.pool, `
+	rows, err := s.pool.Query(ctx, `
 		SELECT payload FROM "Event"
 		WHERE shop_id = $1
 		  AND event_type IN ('pos_sale','pos_order_created','ORDER_PAID','sale_completed')
@@ -271,7 +270,7 @@ func (s *Service) Alerts(ctx context.Context, shopID string) ([]map[string]inter
 	var out []map[string]interface{}
 
 	// Low stock — Nest findLowStockRows
-	rows, err := tenantdb.Query(ctx, s.pool, `
+	rows, err := s.pool.Query(ctx, `
 		SELECT p.item_id, COALESCE(i.name, p.item_id), p.available_stock, p.updated_at
 		FROM "InventoryProjection" p
 		INNER JOIN "Item" i ON i.item_id = p.item_id
@@ -306,7 +305,7 @@ func (s *Service) Alerts(ctx context.Context, shopID string) ([]map[string]inter
 	}
 
 	// Near expiry
-	rows2, err := tenantdb.Query(ctx, s.pool, `
+	rows2, err := s.pool.Query(ctx, `
 		SELECT p.item_id, COALESCE(i.name, p.item_id), p.days_to_expiry_min, p.updated_at
 		FROM "InventoryProjection" p
 		LEFT JOIN "Item" i ON i.item_id = p.item_id
@@ -345,7 +344,7 @@ func (s *Service) Alerts(ctx context.Context, shopID string) ([]map[string]inter
 	}
 
 	// Pending approval alerts
-	rows3, err := tenantdb.Query(ctx, s.pool, `
+	rows3, err := s.pool.Query(ctx, `
 		SELECT id, event_type, created_at FROM "Event"
 		WHERE shop_id = $1 AND approved_by_id IS NULL
 		  AND event_type = ANY($2)
@@ -433,7 +432,7 @@ func (s *Service) RebuildSales(ctx context.Context, shopID string) (int, error) 
 	if err != nil {
 		return 0, err
 	}
-	rows, err := tenantdb.Query(ctx, s.pool, `
+	rows, err := s.pool.Query(ctx, `
 		SELECT DATE(created_at AT TIME ZONE 'UTC')::text AS period,
 		       COALESCE(SUM(COALESCE(total_cost, (payload->>'total_amount')::float, (payload->>'revenue')::float, 0)),0),
 		       COUNT(*)::int
@@ -454,7 +453,7 @@ func (s *Service) RebuildSales(ctx context.Context, shopID string) (int, error) 
 		if rows.Scan(&period, &sales, &orders) != nil {
 			continue
 		}
-		_, _ = tenantdb.Exec(ctx, s.pool, `
+		_, _ = s.pool.Exec(ctx, `
 			INSERT INTO "SalesProjection" (id, shop_id, period, total_sales, total_orders, avg_order_value, updated_at)
 			VALUES ($5, $1, $2, $3::numeric, $4,
 			        CASE WHEN $4 > 0 THEN ($3::numeric / $4) ELSE 0 END, NOW())

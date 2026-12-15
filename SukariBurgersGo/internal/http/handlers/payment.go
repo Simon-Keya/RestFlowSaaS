@@ -53,6 +53,9 @@ func (h *PaymentHandler) MpesaCallback(w http.ResponseWriter, r *http.Request) {
 	if secret == "" {
 		secret = r.Header.Get("X-Mpesa-Callback-Secret")
 	}
+	if secret == "" {
+		secret = r.URL.Query().Get("secret")
+	}
 	result, err := h.svc.HandleMpesaCallback(r.Context(), body, secret)
 	if err != nil {
 		apperrors.WriteJSON(w, r, err)

@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"github.com/restflow/api-go/internal/tenant"
-	"github.com/restflow/api-go/internal/tenantdb"
 	"math"
 	"sort"
 	"strings"
@@ -450,7 +449,7 @@ func (s *Service) ListOrders(ctx context.Context, shopID string, limit, offset i
 		  AND created_at >= NOW() - INTERVAL '30 days'
 		ORDER BY created_at ASC
 	`
-	rows, err := tenantdb.Query(ctx, s.pool, q, shopID, eventstore.EventPosSale)
+	rows, err := s.pool.Query(ctx, q, shopID, eventstore.EventPosSale)
 	if err != nil {
 		return nil, 0, fmt.Errorf("list orders query: %w", err)
 	}
@@ -532,7 +531,7 @@ func (s *Service) ListOrders(ctx context.Context, shopID string, limit, offset i
 	// Nest list shows lifecycle status; pos_sale alone is usually "not_sent".
 	statusByOrder := map[string]string{}
 	payByOrder := map[string]string{}
-	srows, serr := tenantdb.Query(ctx, s.pool, `
+	srows, serr := s.pool.Query(ctx, `
 		SELECT COALESCE(event_type, ''), COALESCE(payload::text, '{}'), created_at
 		FROM "Event"
 		WHERE shop_id = $1
@@ -1110,7 +1109,7 @@ func (s *Service) Bootstrap(ctx context.Context, shopID string) (map[string]inte
 	avail := availabilityFromMenus(menus)
 	// Combos + categories from Nest tables when present (best-effort)
 	var combos []map[string]interface{}
-	crows, cerr := tenantdb.Query(ctx, s.pool, `
+	crows, cerr := s.pool.Query(ctx, `
 		SELECT combo_id, name, COALESCE(selling_price,0)::text, COALESCE(active,true)
 		FROM "Combo" WHERE shop_id = $1 AND COALESCE(active,true)
 		ORDER BY name LIMIT 200`, shopID)
@@ -1131,7 +1130,7 @@ func (s *Service) Bootstrap(ctx context.Context, shopID string) (map[string]inte
 		combos = []map[string]interface{}{}
 	}
 	var categories []map[string]interface{}
-	krows, kerr := tenantdb.Query(ctx, s.pool, `
+	krows, kerr := s.pool.Query(ctx, `
 		SELECT category_id, name, COALESCE(active,true)
 		FROM "MenuCategory" WHERE shop_id = $1 AND COALESCE(active,true)
 		ORDER BY name LIMIT 100`, shopID)

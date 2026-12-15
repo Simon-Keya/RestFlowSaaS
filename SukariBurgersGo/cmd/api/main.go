@@ -62,6 +62,15 @@ func main() {
 	}
 	defer pool.Close()
 
+	// Provider callbacks need a trusted hierarchy lookup before tenant scope exists.
+	// This connection must use a separately granted, least-privilege DB role.
+	controlPool, err := repository.NewControlPlanePool(ctx, cfg)
+	if err != nil {
+		log.Error("control-plane database connection failed", "error", err)
+		os.Exit(1)
+	}
+	defer controlPool.Close()
+
 	projEngine := projections.NewEngine(log)
 	eventStore := eventstore.NewStore(pool, log)
 	eventStore.SetProjectionRunner(projEngine)
@@ -91,7 +100,7 @@ func main() {
 		RecipeH:        handlers.NewRecipeHandler(recipe.NewService(pool)),
 		WasteH:         handlers.NewWasteHandler(waste.NewService(pool, eventStore)),
 		ProductionH:    handlers.NewProductionHandler(production.NewService(pool, eventStore, resolveSvc)),
-		PaymentH:       handlers.NewPaymentHandler(payments.NewService(pool, eventStore, cfg, log)),
+		PaymentH:       handlers.NewPaymentHandler(payments.NewService(pool, eventStore, cfg, log, controlPool)),
 		VarianceH:      handlers.NewVarianceHandler(variance.NewService(pool, eventStore)),
 		ApprovalsH:     handlers.NewApprovalsHandler(approvals.NewService(pool, eventStore)),
 		SyncH:          handlers.NewSyncHandler(sync.NewService(pool, eventStore)),

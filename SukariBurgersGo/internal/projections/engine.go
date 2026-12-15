@@ -171,6 +171,10 @@ func (e *Engine) handleStockIncrease(ctx context.Context, tx pgx.Tx, event *even
 		daysToExpiry = &d
 	}
 
+	// Serialize every mutation for this shop/item before reading WAC or lots.
+	if err := lockInventoryItem(ctx, tx, shopID, *itemID); err != nil {
+		return err
+	}
 	// WAC: load current qty + avg, then rewrite stock + avg + value
 	var prevQty float64
 	var prevAvgStr *string
@@ -178,6 +182,7 @@ func (e *Engine) handleStockIncrease(ctx context.Context, tx pgx.Tx, event *even
 		SELECT available_stock, avg_unit_cost::text
 		FROM "InventoryProjection"
 		WHERE shop_id = $1 AND item_id = $2
+        FOR UPDATE
 	`, shopID, *itemID).Scan(&prevQty, &prevAvgStr)
 
 	prevAvg := 0.0
@@ -189,6 +194,10 @@ func (e *Engine) handleStockIncrease(ctx context.Context, tx pgx.Tx, event *even
 		if u, err := totalCost.DivQty(qty); err == nil {
 			receiptMoney = u.AsUnitCost()
 		}
+	}
+	if !receiptMoney.IsPositive() && totalCost.IsZero() && prevAvg > 0 {
+		// Zero-cost adjustments inherit current WAC rather than diluting it.
+		receiptMoney = money.FromFloatUnitCost(prevAvg)
 	}
 	newAvgMoney := costing.WeightedAverageUnitCostDecimal(
 		decimal.NewFromFloat(prevQty),
@@ -239,7 +248,7 @@ func (e *Engine) handleStockIncrease(ctx context.Context, tx pgx.Tx, event *even
 	// Nest FEFO: record InventoryBatch so batches endpoint / FEFO consume work
 	batchNumber := asString(payload["batch_number"], asString(payload["batchNumber"], ""))
 	if batchNumber == "" {
-		batchNumber = fmt.Sprintf("RCV-%d", now.UnixMilli())
+		batchNumber = "EVT-" + event.ID
 	}
 	supplierID := asString(payload["supplier_id"], asString(payload["supplierId"], ""))
 	var supplierPtr interface{}
@@ -257,16 +266,15 @@ func (e *Engine) handleStockIncrease(ctx context.Context, tx pgx.Tx, event *even
 		) VALUES (
 			$1, $2, $3, $4, $5, $5,
 			$6::numeric, $7, $8, $9, $10, $7, $7
-		)`,
+		)
+        ON CONFLICT (event_id, item_id, batch_number) WHERE event_id IS NOT NULL DO NOTHING`,
 		uuid.New().String(), shopID, *itemID, batchNumber, qty,
 		fmt.Sprintf("%.6f", unitCostVal), now, expiry, supplierPtr, event.ID,
 	)
 	if err != nil {
-		// Nest: FEFO recordReceiveBatch is try/catch warn — stock projection must still commit
-		if e.log != nil {
-			e.log.Warn("inventory batch write skipped", "item_id", *itemID, "error", err)
-		}
-		// do not fail receive when InventoryBatch table missing or batch constraint fails
+		// InventoryProjection and physical lots are one invariant. Do not commit
+		// a stock increase if the physical batch ledger could not be updated.
+		return fmt.Errorf("inventory batch write: %w", err)
 	}
 
 	// Nest maybeSeedReorderPointFromReceive: ~20% of approved qty if unset or legacy 10
@@ -301,16 +309,8 @@ func (e *Engine) handleWaste(ctx context.Context, tx pgx.Tx, event *eventstore.E
 		}
 	}
 
-	const q = `
-		UPDATE "InventoryProjection"
-		SET available_stock = GREATEST(0, available_stock - $1),
-		    total_value = GREATEST(0, total_value - $2::numeric),
-		    updated_at = $3
-		WHERE shop_id = $4 AND item_id = $5
-	`
-	_, err := tx.Exec(ctx, q, qty, totalValue.String(), time.Now().UTC(), shopID, *itemID)
-	if err != nil {
-		return fmt.Errorf("waste projection: %w", err)
+	if err := e.deductStock(ctx, tx, shopID, *itemID, qty, totalValue); err != nil {
+		return fmt.Errorf("waste physical stock deduction: %w", err)
 	}
 
 	// Upsert WasteProjection
@@ -342,22 +342,69 @@ func (e *Engine) handleBatchExpired(ctx context.Context, tx pgx.Tx, event *event
 		uc := moneyFromEvent(event.UnitCost, payload, "unit_cost")
 		totalValue = uc.MulQty(qty)
 	}
+	// Expiry drains the exact referenced lot when batch_number is known.
+	if err := lockInventoryItem(ctx, tx, shopID, *itemID); err != nil {
+		return err
+	}
+	batchNumber := asString(payload["batch_number"], asString(payload["batchNumber"], ""))
+	sourceEventID := asString(payload["source_event_id"], "")
+	sourceBatchID := asString(payload["source_batch_id"], "")
+	if batchNumber != "" || sourceEventID != "" || sourceBatchID != "" {
+		var batchID string
+		var remaining float64
+		var lookupErr error
+		if sourceBatchID != "" {
+			lookupErr = tx.QueryRow(ctx, `SELECT id, qty_remaining FROM "InventoryBatch"
+                WHERE shop_id = $1 AND item_id = $2 AND id = $3 FOR UPDATE`,
+				shopID, *itemID, sourceBatchID).Scan(&batchID, &remaining)
+		} else if sourceEventID != "" {
+			lookupErr = tx.QueryRow(ctx, `SELECT id, qty_remaining FROM "InventoryBatch"
+                WHERE shop_id = $1 AND item_id = $2 AND event_id = $3
+                ORDER BY created_at ASC LIMIT 1 FOR UPDATE`, shopID, *itemID, sourceEventID).Scan(&batchID, &remaining)
+		} else {
+			lookupErr = tx.QueryRow(ctx, `SELECT id, qty_remaining FROM "InventoryBatch"
+                WHERE shop_id = $1 AND item_id = $2 AND batch_number = $3
+                ORDER BY received_at ASC, created_at ASC LIMIT 1 FOR UPDATE`, shopID, *itemID, batchNumber).Scan(&batchID, &remaining)
+		}
+		if lookupErr != nil {
+			return fmt.Errorf("expired batch %s (source event %s) not found: %w", batchNumber, sourceEventID, lookupErr)
+		}
+		if remaining+0.0000001 < qty {
+			return fmt.Errorf("expired batch %s has %.6f remaining; cannot expire %.6f", batchNumber, remaining, qty)
+		}
+		tag, err := tx.Exec(ctx, `UPDATE "InventoryBatch" SET qty_remaining = qty_remaining - $1, updated_at = NOW()
+            WHERE id = $2 AND qty_remaining >= $1`, qty, batchID)
+		if err != nil {
+			return err
+		}
+		if tag.RowsAffected() != 1 {
+			return fmt.Errorf("expired batch %s changed concurrently", batchNumber)
+		}
+	} else {
+		consumed, err := fefo.ConsumeStock(ctx, tx, shopID, *itemID, qty)
+		if err != nil {
+			return fmt.Errorf("expire FEFO lots: %w", err)
+		}
+		if consumed == nil || consumed.Quantity+0.0000001 < qty {
+			return fmt.Errorf("insufficient physical lots to expire %.6f of %s", qty, *itemID)
+		}
+	}
 	now := time.Now().UTC()
-	const q = `
-		UPDATE "InventoryProjection"
-		SET available_stock = GREATEST(0, available_stock - $1),
-		    expired_stock = expired_stock + $1,
-		    total_value = GREATEST(0, total_value - $2::numeric),
-		    days_to_expiry_min = 0,
-		    updated_at = $3
-		WHERE shop_id = $4 AND item_id = $5
-	`
-	_, err := tx.Exec(ctx, q, qty, totalValue.String(), now, shopID, *itemID)
+	tag, err := tx.Exec(ctx, `UPDATE "InventoryProjection"
+        SET available_stock = available_stock - $1,
+            expired_stock = expired_stock + $1,
+            total_value = GREATEST(0, total_value - $2::numeric),
+            days_to_expiry_min = 0, updated_at = $3
+        WHERE shop_id = $4 AND item_id = $5 AND available_stock >= $1`,
+		qty, totalValue.String(), now, shopID, *itemID)
 	if err != nil {
 		return err
 	}
+	if tag.RowsAffected() != 1 {
+		return fmt.Errorf("insufficient projected stock to expire %.6f of %s", qty, *itemID)
+	}
 	// Nest also upserts WasteProjection for expired
-	_, _ = tx.Exec(ctx, `
+	_, err = tx.Exec(ctx, `
 		INSERT INTO "WasteProjection" (id, shop_id, item_id, total_wasted, total_value, last_wasted_at, updated_at)
 		VALUES ($1, $2, $3, $4, $5::numeric, $6, $6)
 		ON CONFLICT (shop_id, item_id) DO UPDATE SET
@@ -366,6 +413,9 @@ func (e *Engine) handleBatchExpired(ctx context.Context, tx pgx.Tx, event *event
 			last_wasted_at = $6,
 			updated_at = $6`,
 		uuid.New().String(), shopID, *itemID, qty, totalValue.String(), now)
+	if err != nil {
+		return fmt.Errorf("expired waste projection: %w", err)
+	}
 	return nil
 }
 
@@ -374,16 +424,28 @@ func (e *Engine) handleAdjustment(ctx context.Context, tx pgx.Tx, event *eventst
 	if itemID == nil || *itemID == "" {
 		return nil
 	}
-	// delta can be positive or negative
-	delta := asFloat(event.Quantity, asFloat(payload["quantity"], asFloat(payload["adjustment"], 0)))
-	const q = `
-		UPDATE "InventoryProjection"
-		SET available_stock = GREATEST(0, available_stock + $1),
-		    updated_at = $2
-		WHERE shop_id = $3 AND item_id = $4
-	`
-	_, err := tx.Exec(ctx, q, delta, time.Now().UTC(), shopID, *itemID)
-	return err
+	delta := asFloat(event.Quantity, asFloat(payload["quantity_delta"], asFloat(payload["quantity"], asFloat(payload["adjustment"], 0))))
+	if math.Abs(delta) < 0.0000001 {
+		return nil
+	}
+	if delta < 0 {
+		// Negative adjustment is a physical outflow: FEFO-drain the complete
+		// quantity and update the projection in the same transaction.
+		return e.deductStock(ctx, tx, shopID, *itemID, math.Abs(delta), money.Zero())
+	}
+	// Positive adjustment creates a traceable physical lot, not just a
+	// projection-only quantity increase.
+	sub := make(map[string]interface{}, len(payload)+2)
+	for k, v := range payload {
+		sub[k] = v
+	}
+	sub["item_id"] = *itemID
+	sub["quantity"] = delta
+	sub["unit_cost"] = 0.0 // stock-increase path inherits the locked current WAC
+	ev := *event
+	ev.ItemID = itemID
+	ev.Quantity = &delta
+	return e.handleStockIncrease(ctx, tx, &ev, sub, shopID)
 }
 
 func (e *Engine) handleRefillIssued(ctx context.Context, tx pgx.Tx, event *eventstore.Event, payload map[string]interface{}, shopID string) error {
@@ -480,6 +542,9 @@ func (e *Engine) handlePosSale(ctx context.Context, tx pgx.Tx, event *eventstore
 }
 
 func (e *Engine) deductStock(ctx context.Context, tx pgx.Tx, shopID, itemID string, qty float64, value money.Money) error {
+	if err := lockInventoryItem(ctx, tx, shopID, itemID); err != nil {
+		return err
+	}
 	now := time.Now().UTC()
 	// Nest FEFO: consume open lots before projection qty (expiry-first)
 	if _, err := fefo.ConsumeStock(ctx, tx, shopID, itemID, qty); err != nil {
@@ -555,6 +620,41 @@ func (e *Engine) handleClosingStockCount(ctx context.Context, tx pgx.Tx, event *
 	applyOne := func(itemID string, countedQty, unitCost float64) error {
 		if itemID == "" {
 			return nil
+		}
+		if countedQty < 0 {
+			return fmt.Errorf("closing stock count cannot be negative for %s", itemID)
+		}
+		if err := lockInventoryItem(ctx, tx, resolvedShop, itemID); err != nil {
+			return err
+		}
+		// Reconcile the physical lot ledger to the counted available quantity
+		// before writing the projection. This makes the count an explicit stock
+		// correction rather than a projection-only overwrite.
+		var physicalQty float64
+		if err := tx.QueryRow(ctx, `SELECT COALESCE(SUM(qty_remaining),0) FROM "InventoryBatch"
+            WHERE shop_id = $1 AND item_id = $2 AND qty_remaining > 0`, resolvedShop, itemID).Scan(&physicalQty); err != nil {
+			return fmt.Errorf("sum physical lots for stock count: %w", err)
+		}
+		delta := countedQty - physicalQty
+		if delta < -0.0000001 {
+			if _, err := fefo.ConsumeStock(ctx, tx, resolvedShop, itemID, math.Abs(delta)); err != nil {
+				return fmt.Errorf("drain physical lots for stock count: %w", err)
+			}
+		} else if delta > 0.0000001 {
+			if event.ID == "" {
+				return fmt.Errorf("stock count event id required to create reconciliation lot")
+			}
+			batchNumber := "COUNT-" + event.ID
+			_, err := tx.Exec(ctx, `INSERT INTO "InventoryBatch" (
+                id, shop_id, item_id, batch_number, qty_received, qty_remaining,
+                unit_cost, received_at, event_id, created_at, updated_at
+            ) VALUES ($1,$2,$3,$4,$5,$5,$6::numeric,$7,$8,$7,$7)
+            ON CONFLICT (event_id, item_id, batch_number) WHERE event_id IS NOT NULL DO NOTHING`,
+				uuid.New().String(), resolvedShop, itemID, batchNumber, delta,
+				fmt.Sprintf("%.6f", math.Max(0, unitCost)), now, event.ID)
+			if err != nil {
+				return fmt.Errorf("create stock-count reconciliation lot: %w", err)
+			}
 		}
 		newValue := 0.0
 		if unitCost > 0 && countedQty > 0 {
@@ -642,7 +742,7 @@ func (e *Engine) handleProductionFinished(ctx context.Context, tx pgx.Tx, event 
 
 	// 2) Outputs: WAC write FG avg from unit_cost / cost_per_unit
 	if raw, ok := payload["outputs"].([]interface{}); ok && len(raw) > 0 {
-		for _, entry := range raw {
+		for outputIndex, entry := range raw {
 			m, ok := entry.(map[string]interface{})
 			if !ok {
 				continue
@@ -665,6 +765,7 @@ func (e *Engine) handleProductionFinished(ctx context.Context, tx pgx.Tx, event 
 			sub["unit_cost"] = uc.Float64()
 			sub["total_cost"] = uc.MulQty(qty).Float64()
 			sub["category"] = "Finished Goods"
+			sub["batch_number"] = fmt.Sprintf("%s-%d", asString(payload["batch_number"], "EVT-"+event.ID), outputIndex+1)
 			ev := *event
 			ev.ItemID = &itemID
 			q := qty
@@ -678,6 +779,20 @@ func (e *Engine) handleProductionFinished(ctx context.Context, tx pgx.Tx, event 
 
 	// Single-output fallback (event-level item + cost_per_unit)
 	return e.handleStockIncrease(ctx, tx, event, payload, shopID)
+}
+
+// lockInventoryItem serializes all quantity/value changes for one shop/SKU.
+// Transaction-scoped advisory locks avoid races when a projection row does not
+// exist yet and complement row-level locks on physical lots.
+func lockInventoryItem(ctx context.Context, tx pgx.Tx, shopID, itemID string) error {
+	if shopID == "" || itemID == "" {
+		return fmt.Errorf("shop and item are required for inventory lock")
+	}
+	_, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock(hashtextextended($1, 0))`, shopID+":"+itemID)
+	if err != nil {
+		return fmt.Errorf("lock inventory item %s: %w", itemID, err)
+	}
+	return nil
 }
 
 // maybeSeedReorderPoint mirrors Nest: suggested = max(0.001, round(0.20 * approved, 3))

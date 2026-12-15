@@ -6,41 +6,65 @@ import (
 	"log/slog"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/restflow/api-go/internal/eventstore"
 	"github.com/restflow/api-go/internal/projections"
+	"github.com/restflow/api-go/internal/tenant"
+	"github.com/restflow/api-go/internal/tenantdb"
 )
 
 // Runner claims and executes jobs.
 type Runner struct {
-	jobs       *Store
-	rebuild    *RebuildHandler
-	report     *ReportHandler
-	reconcile  *ReconcileHandler
-	variance   *VarianceConsumptionHandler
-	expiry     *ExpiryHandler
-	log        *slog.Logger
-	poll       time.Duration
-	jobTimeout time.Duration
+	dataPool    *pgxpool.Pool
+	controlPool *pgxpool.Pool
+	jobs        *Store
+	rebuild     *RebuildHandler
+	report      *ReportHandler
+	reconcile   *ReconcileHandler
+	variance    *VarianceConsumptionHandler
+	expiry      *ExpiryHandler
+	log         *slog.Logger
+	poll        time.Duration
+	jobTimeout  time.Duration
 }
 
-func NewRunner(pool *pgxpool.Pool, es *eventstore.Store, log *slog.Logger) *Runner {
+func NewRunner(dataPool, controlPool *pgxpool.Pool, es *eventstore.Store, log *slog.Logger) *Runner {
 	engine := projections.NewEngine(log)
+	if es != nil {
+		es.SetProjectionRunner(engine)
+	}
 	return &Runner{
-		jobs:       NewStore(pool),
-		rebuild:    NewRebuildHandler(pool, es, engine, log, 200),
-		report:     NewReportHandler(pool, log),
-		reconcile:  NewReconcileHandler(pool, es, log),
-		variance:   NewVarianceConsumptionHandler(pool, log),
-		expiry:     NewExpiryHandler(pool, es, log),
-		log:        log,
-		poll:       3 * time.Second,
-		jobTimeout: 6 * time.Hour,
+		dataPool:    dataPool,
+		controlPool: controlPool,
+		jobs:        NewStore(controlPool),
+		rebuild:     NewRebuildHandler(dataPool, es, engine, log, 200),
+		report:      NewReportHandler(dataPool, log),
+		reconcile:   NewReconcileHandler(dataPool, es, log),
+		variance:    NewVarianceConsumptionHandler(dataPool, log),
+		expiry:      NewExpiryHandler(dataPool, es, log),
+		log:         log,
+		poll:        3 * time.Second,
+		jobTimeout:  6 * time.Hour,
 	}
 }
 
 func (r *Runner) EnsureSchema(ctx context.Context) error {
 	return r.jobs.EnsureSchema(ctx)
+}
+
+// CheckSchema verifies production migrations without requiring DDL privileges.
+func (r *Runner) CheckSchema(ctx context.Context) error {
+	var ready int
+	err := r.controlPool.QueryRow(ctx, `SELECT 1 FROM "BackgroundJob" LIMIT 1`).Scan(&ready)
+	if err != nil && err != pgx.ErrNoRows {
+		return fmt.Errorf("BackgroundJob schema is unavailable: %w", err)
+	}
+	_, err = r.controlPool.Exec(ctx, `SELECT 1 FROM "ReconcileMismatch" LIMIT 0`)
+	if err != nil {
+		return fmt.Errorf("ReconcileMismatch schema is unavailable: %w", err)
+	}
+	return nil
 }
 
 func (r *Runner) Jobs() *Store { return r.jobs }
@@ -71,13 +95,7 @@ func (r *Runner) Loop(ctx context.Context) {
 		cancel()
 		if err != nil {
 			r.log.Error("job failed", "job_id", job.ID, "error", err)
-			if scopedCtx, _, scopeErr := withJobTenantScope(ctx, r.jobs.pool, job); scopeErr == nil {
-				_ = r.jobs.MarkFailed(scopedCtx, job.ID, err.Error())
-			} else if job.ShopID != nil {
-				if markErr := r.jobs.MarkFailedSystem(ctx, job.ID, *job.ShopID, "tenant scope resolution failed: "+scopeErr.Error()); markErr != nil {
-					r.log.Error("could not mark unresolved tenant job failed", "job_id", job.ID, "error", markErr)
-				}
-			}
+			_ = r.jobs.MarkFailed(ctx, job.ID, err.Error())
 		} else {
 			r.log.Info("job finished", "job_id", job.ID, "type", job.Type)
 		}
@@ -90,23 +108,42 @@ func (r *Runner) RunOne(ctx context.Context, jobID string) error {
 		return err
 	}
 	if job.Status != StatusQueued && job.Status != StatusFailed {
-		return fmt.Errorf("job %s is not runnable from status %s", job.ID, job.Status)
+		// allow re-run of failed; for queued claim is better
 	}
-	scopedCtx, _, scopeErr := withJobTenantScope(ctx, r.jobs.pool, job)
-	if scopeErr != nil {
-		return fmt.Errorf("resolve job tenant scope: %w", scopeErr)
+	if job.Status == StatusQueued || job.Status == StatusFailed {
+		if err := r.jobs.MarkRunning(ctx, job.ID); err != nil {
+			return err
+		}
+		job.Status = StatusRunning
 	}
-	if err := r.jobs.MarkRunning(scopedCtx, job.ID); err != nil {
-		return err
-	}
-	job.Status = StatusRunning
-	return r.execute(scopedCtx, job)
+	return r.execute(ctx, job)
 }
 
 func (r *Runner) execute(ctx context.Context, job *Job) error {
+	tc, err := resolveJobTenantContext(ctx, r.controlPool, job)
+	if err != nil {
+		return fmt.Errorf("resolve trusted job scope: %w", err)
+	}
+	scopedCtx := tenant.WithContext(ctx, tc)
+	err = tenantdb.WithTenantTx(scopedCtx, r.dataPool, pgx.TxOptions{}, func(txCtx context.Context, _ pgx.Tx) error {
+		return r.executeScoped(txCtx, job)
+	})
+	if err != nil {
+		// Handler completion writes use the isolated control-plane pool. If the
+		// tenant transaction fails at commit, make the durable job state fail.
+		_ = r.jobs.MarkFailed(ctx, job.ID, err.Error())
+		return err
+	}
+	return nil
+}
+
+func (r *Runner) executeScoped(ctx context.Context, job *Job) error {
 	switch job.Type {
 	case TypeFullProjectionRebuild:
-		return r.rebuild.Run(ctx, job, r.jobs)
+		// Replaying the append-only event log through normal handlers mutates
+		// physical lots and is not a safe projection-only rebuild. Keep this
+		// job disabled until a snapshot/rebuild implementation is proven.
+		return fmt.Errorf("full projection rebuild is disabled: replay would mutate physical inventory batches")
 	case TypeReportExport:
 		return r.report.Run(ctx, job, r.jobs)
 	case TypeNightlyReconcileBackfill:

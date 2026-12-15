@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"github.com/jackc/pgx/v5"
-	"github.com/restflow/api-go/internal/tenantdb"
 	"strings"
 
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -148,7 +147,7 @@ func (s *ResolutionService) ResolveMenuItemLine(ctx context.Context, shopID, men
 	var mid, name, prodType string
 	var recipeID, stockItemID *string
 	var priceStr string
-	err := tenantdb.QueryRow(ctx, s.pool, cq, shopID, menuItemID).Scan(&mid, &name, &prodType, &recipeID, &stockItemID, &priceStr)
+	err := s.pool.QueryRow(ctx, cq, shopID, menuItemID).Scan(&mid, &name, &prodType, &recipeID, &stockItemID, &priceStr)
 	if err == nil {
 		price := 0.0
 		if m, e := money.New(priceStr); e == nil {
@@ -233,7 +232,7 @@ func (s *ResolutionService) ResolveMenuItemLine(ctx context.Context, shopID, men
 
 // lookupMenuFinishedGood scans Nest menu events for finished_good_id / lines.
 func (s *ResolutionService) lookupMenuFinishedGood(ctx context.Context, shopID, menuItemID string) (fgID, name string, price float64) {
-	rows, err := tenantdb.Query(ctx, s.pool, `
+	rows, err := s.pool.Query(ctx, `
 		SELECT COALESCE(payload::text, '{}')
 		FROM "Event"
 		WHERE shop_id = $1 AND event_type IN ('menu_created', 'menu_item_added')
@@ -360,7 +359,7 @@ func (s *ResolutionService) ResolveComboLine(ctx context.Context, shopID, comboI
 	`
 	var comboUUID, cid, cname string
 	var priceStr string
-	err := tenantdb.QueryRow(ctx, s.pool, cq, shopID, comboID).Scan(&comboUUID, &cid, &cname, &priceStr)
+	err := s.pool.QueryRow(ctx, cq, shopID, comboID).Scan(&comboUUID, &cid, &cname, &priceStr)
 	if err != nil {
 		return nil, apperrors.NotFound(fmt.Sprintf("Combo %s not found", comboID))
 	}
@@ -376,7 +375,7 @@ func (s *ResolutionService) ResolveComboLine(ctx context.Context, shopID, comboI
 		WHERE combo_id = $1
 		ORDER BY group_index
 	`
-	rows, err := tenantdb.Query(ctx, s.pool, gq, comboUUID)
+	rows, err := s.pool.Query(ctx, gq, comboUUID)
 	if err != nil {
 		return nil, fmt.Errorf("combo groups: %w", err)
 	}
@@ -525,7 +524,7 @@ func (s *ResolutionService) assertMenuItemInCategory(ctx context.Context, shopID
 		  )
 		LIMIT 1`
 	var one int
-	if err := tenantdb.QueryRow(ctx, s.pool, q, categoryKey, menuItemID).Scan(&one); err == nil {
+	if err := s.pool.QueryRow(ctx, q, categoryKey, menuItemID).Scan(&one); err == nil {
 		return nil
 	}
 
@@ -545,7 +544,7 @@ func (s *ResolutionService) categoryAllowedMenuIDs(ctx context.Context, shopID, 
 	catName := ""
 
 	// 1) Event-sourced categories (Nest listMenuCategories)
-	rows, err := tenantdb.Query(ctx, s.pool, `
+	rows, err := s.pool.Query(ctx, `
 		SELECT COALESCE(payload::text, '{}') FROM "Event"
 		WHERE shop_id = $1
 		  AND event_type IN ('menu_category_created','menu_category_updated','MENU_CATEGORY_CREATED')
@@ -597,7 +596,7 @@ func (s *ResolutionService) categoryAllowedMenuIDs(ctx context.Context, shopID, 
 
 	// 2) Table MenuCategory by id OR category_id
 	var tableID, tableCatID, tableName string
-	_ = tenantdb.QueryRow(ctx, s.pool, `
+	_ = s.pool.QueryRow(ctx, `
 		SELECT id, category_id, name FROM "MenuCategory"
 		WHERE shop_id = $1 AND (id = $2 OR category_id = $2)
 		LIMIT 1`, shopID, categoryKey).Scan(&tableID, &tableCatID, &tableName)
@@ -608,7 +607,7 @@ func (s *ResolutionService) categoryAllowedMenuIDs(ctx context.Context, shopID, 
 	if catPK == "" {
 		catPK = categoryKey
 	}
-	irows, ierr := tenantdb.Query(ctx, s.pool, `
+	irows, ierr := s.pool.Query(ctx, `
 		SELECT COALESCE(mci.menu_item_id,''), COALESCE(cmi.menu_item_id,''), COALESCE(cmi.id::text,'')
 		FROM "MenuCategoryItem" mci
 		LEFT JOIN "CatalogMenuItem" cmi ON (cmi.id = mci.menu_item_id OR cmi.menu_item_id = mci.menu_item_id)
@@ -630,7 +629,7 @@ func (s *ResolutionService) categoryAllowedMenuIDs(ctx context.Context, shopID, 
 
 	// 3) Menus whose payload.category matches category name/code (soft Nest fold)
 	if len(allowed) == 0 && catName != "" {
-		mrows, _ := tenantdb.Query(ctx, s.pool, `
+		mrows, _ := s.pool.Query(ctx, `
 			SELECT COALESCE(payload::text,'{}') FROM "Event"
 			WHERE shop_id = $1 AND event_type IN ('menu_created','menu_item_added')
 			ORDER BY created_at ASC LIMIT 3000`, shopID)
@@ -669,7 +668,7 @@ func (s *ResolutionService) categoryAllowedMenuIDs(ctx context.Context, shopID, 
 // recipeOutputItemID returns the finished-good / output item linked to a recipe (POS deduct target).
 func (s *ResolutionService) recipeOutputItemID(ctx context.Context, shopID, recipeKey string) string {
 	var itemID string
-	_ = tenantdb.QueryRow(ctx, s.pool, `
+	_ = s.pool.QueryRow(ctx, `
 		SELECT COALESCE(item_id, '') FROM "Recipe"
 		WHERE shop_id = $1 AND (id = $2 OR recipe_code = $2 OR item_id = $2)
 		LIMIT 1`, shopID, recipeKey).Scan(&itemID)
@@ -685,7 +684,7 @@ func (s *ResolutionService) expandRecipe(ctx context.Context, shopID, recipeKey 
 		LIMIT 1
 	`
 	var recipeID, code string
-	err := tenantdb.QueryRow(ctx, s.pool, rq, shopID, recipeKey).Scan(&recipeID, &code)
+	err := s.pool.QueryRow(ctx, rq, shopID, recipeKey).Scan(&recipeID, &code)
 	if err != nil {
 		return nil, nil // not a recipe
 	}
@@ -695,7 +694,7 @@ func (s *ResolutionService) expandRecipe(ctx context.Context, shopID, recipeKey 
 		FROM "RecipeIngredient"
 		WHERE recipe_id = $1
 	`
-	rows, err := tenantdb.Query(ctx, s.pool, iq, recipeID)
+	rows, err := s.pool.Query(ctx, iq, recipeID)
 	if err != nil {
 		return nil, fmt.Errorf("recipe ingredients: %w", err)
 	}
@@ -751,7 +750,7 @@ func (s *ResolutionService) finishedGoodDeduction(ctx context.Context, shopID, i
 	}
 	var outID, recipeID, outName string
 	var unitWeight, stdYield float64
-	err := tenantdb.QueryRow(ctx, s.pool, `
+	err := s.pool.QueryRow(ctx, `
 		SELECT ro.id, ro.recipe_id, COALESCE(ro.unit_weight, 0),
 		       COALESCE(r.standard_yield, COALESCE(r.yield_quantity, 0)),
 		       COALESCE(ro.item_name, ro.item_id, $1)
@@ -762,7 +761,7 @@ func (s *ResolutionService) finishedGoodDeduction(ctx context.Context, shopID, i
 		LIMIT 1`, itemID, shopID).Scan(&outID, &recipeID, &unitWeight, &stdYield, &outName)
 	if err != nil || recipeID == "" {
 		// Fallback: Recipe.item_id is the FG itself (single-output)
-		_ = tenantdb.QueryRow(ctx, s.pool, `
+		_ = s.pool.QueryRow(ctx, `
 			SELECT id, COALESCE(standard_yield, 0), COALESCE(item_name, item_id, $1)
 			FROM "Recipe"
 			WHERE shop_id = $2 AND is_active AND (item_id = $1 OR recipe_code = $1)
@@ -805,7 +804,7 @@ func (s *ResolutionService) finishedGoodDeduction(ctx context.Context, shopID, i
 
 func (s *ResolutionService) recipeBatchCost(ctx context.Context, shopID, recipeID string) float64 {
 	// Sum ingredient costs for one standard batch (no batch_cost column on Recipe in Nest schema)
-	rows, err := tenantdb.Query(ctx, s.pool, `
+	rows, err := s.pool.Query(ctx, `
 		SELECT quantity_per_unit, COALESCE(unit_cost,0)::text, COALESCE(raw_item_id,'')
 		FROM "RecipeIngredient" WHERE recipe_id = $1
 		  AND EXISTS (SELECT 1 FROM "Recipe" r WHERE r.id = $1 AND r.shop_id = $2)`, recipeID, shopID)
@@ -847,7 +846,7 @@ func (s *ResolutionService) unitCost(ctx context.Context, shopID, itemID string)
 	`
 	var avail float64
 	var valStr, avgStr, name string
-	err := tenantdb.QueryRow(ctx, s.pool, q, shopID, itemID).Scan(&avail, &valStr, &avgStr, &name)
+	err := s.pool.QueryRow(ctx, q, shopID, itemID).Scan(&avail, &valStr, &avgStr, &name)
 	if err != nil {
 		name = itemID
 	}
@@ -864,7 +863,7 @@ func (s *ResolutionService) unitCost(ctx context.Context, shopID, itemID string)
 	}
 	// Latest production_finished unit cost (Nest or Go kitchen)
 	var ucStr *string
-	_ = tenantdb.QueryRow(ctx, s.pool, `
+	_ = s.pool.QueryRow(ctx, `
 		SELECT unit_cost::text FROM "Event"
 		WHERE shop_id = $1 AND item_id = $2 AND event_type = 'production_finished'
 		  AND unit_cost IS NOT NULL
@@ -877,12 +876,12 @@ func (s *ResolutionService) unitCost(ctx context.Context, shopID, itemID string)
 	// Recipe standard cost per yield (Nest Recipe tables)
 	var recipeID string
 	var yield float64
-	_ = tenantdb.QueryRow(ctx, s.pool, `
+	_ = s.pool.QueryRow(ctx, `
 		SELECT id, COALESCE(standard_yield, 0) FROM "Recipe"
 		WHERE shop_id = $2 AND is_active AND (item_id = $1 OR recipe_code = $1)
 		ORDER BY updated_at DESC NULLS LAST LIMIT 1`, itemID, shopID).Scan(&recipeID, &yield)
 	if recipeID != "" {
-		rows, err := tenantdb.Query(ctx, s.pool, `
+		rows, err := s.pool.Query(ctx, `
 			SELECT quantity_per_unit, COALESCE(unit_cost,0)::text, raw_item_id
 			FROM "RecipeIngredient" WHERE recipe_id = $1
 			  AND EXISTS (SELECT 1 FROM "Recipe" r WHERE r.id = $1 AND r.shop_id = $2)`, recipeID, shopID)
@@ -901,7 +900,7 @@ func (s *ResolutionService) unitCost(ctx context.Context, shopID, itemID string)
 				}
 				if uc <= 0 && rawID != "" {
 					var a string
-					_ = tenantdb.QueryRow(ctx, s.pool, `
+					_ = s.pool.QueryRow(ctx, `
 						SELECT COALESCE(avg_unit_cost,0)::text FROM "InventoryProjection"
 						WHERE shop_id=$1 AND item_id=$2`, shopID, rawID).Scan(&a)
 					if m, e := money.New(a); e == nil {
@@ -911,7 +910,7 @@ func (s *ResolutionService) unitCost(ctx context.Context, shopID, itemID string)
 				batch += qty * uc
 			}
 			if yield <= 0 {
-				_ = tenantdb.QueryRow(ctx, s.pool, `
+				_ = s.pool.QueryRow(ctx, `
 					SELECT COALESCE(SUM(standard_quantity),0) FROM "RecipeOutput"
 					WHERE recipe_id=$1 AND COALESCE(is_active,true)`, recipeID).Scan(&yield)
 			}
@@ -925,7 +924,7 @@ func (s *ResolutionService) unitCost(ctx context.Context, shopID, itemID string)
 
 // lookupMenuRecord returns name, price, and component lines from Nest menu events.
 func (s *ResolutionService) lookupMenuRecord(ctx context.Context, shopID, menuItemID string) (name string, price float64, lines []map[string]interface{}) {
-	rows, err := tenantdb.Query(ctx, s.pool, `
+	rows, err := s.pool.Query(ctx, `
 		SELECT COALESCE(payload::text, '{}')
 		FROM "Event"
 		WHERE shop_id = $1 AND event_type IN ('menu_created', 'menu_item_added', 'menu_item_created')
@@ -1162,7 +1161,7 @@ func (s *ResolutionService) CheckAvailability(ctx context.Context, shopID string
 			WHERE shop_id = $1 AND item_id = $2
 		`
 		var avail float64
-		err := tenantdb.QueryRow(ctx, s.pool, q, shopID, d.ItemID).Scan(&avail)
+		err := s.pool.QueryRow(ctx, q, shopID, d.ItemID).Scan(&avail)
 		if err != nil || avail < d.Quantity {
 			return apperrors.BadRequest(fmt.Sprintf(
 				"Insufficient stock for %s (%s): need %.4f, have %.4f",

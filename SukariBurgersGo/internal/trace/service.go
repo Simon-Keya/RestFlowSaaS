@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"github.com/restflow/api-go/internal/tenant"
-	"github.com/restflow/api-go/internal/tenantdb"
 	"strings"
 	"time"
 
@@ -228,14 +227,14 @@ func (s *Service) ForItem(ctx context.Context, shopID, itemID string, limit int)
 	var name *string
 	var unit *string
 	var stock *float64
-	_ = tenantdb.QueryRow(ctx, s.pool, `
+	_ = s.pool.QueryRow(ctx, `
 		SELECT i.name, i.unit, p.available_stock
 		FROM "Item" i
 		LEFT JOIN "InventoryProjection" p ON p.item_id = i.item_id AND p.shop_id = $1
 		WHERE i.item_id = $2
 		LIMIT 1`, shopID, itemID).Scan(&name, &unit, &stock)
 	if name == nil {
-		_ = tenantdb.QueryRow(ctx, s.pool, `
+		_ = s.pool.QueryRow(ctx, `
 			SELECT available_stock FROM "InventoryProjection"
 			WHERE shop_id = $1 AND item_id = $2`, shopID, itemID).Scan(&stock)
 	}
@@ -332,7 +331,7 @@ func (s *Service) resolveItemIDs(ctx context.Context, shopID, token string) ([]s
 		return nil, nil
 	}
 	like := "%" + token + "%"
-	rows, err := tenantdb.Query(ctx, s.pool, `
+	rows, err := s.pool.Query(ctx, `
 		SELECT item_id FROM "Item"
 		WHERE item_id ILIKE $1 OR name ILIKE $1
 		LIMIT 50`, like)
@@ -352,7 +351,7 @@ func (s *Service) resolveItemIDs(ctx context.Context, shopID, token string) ([]s
 		}
 	}
 	// Also stock projection item_ids for this shop
-	rows2, err := tenantdb.Query(ctx, s.pool, `
+	rows2, err := s.pool.Query(ctx, `
 		SELECT item_id FROM "InventoryProjection"
 		WHERE shop_id = $1 AND item_id ILIKE $2
 		LIMIT 50`, shopID, like)
@@ -451,7 +450,7 @@ func (s *Service) queryCandidates(
 		ORDER BY e.created_at DESC, e.id DESC
 		LIMIT $%d`, strings.Join(filters, " AND "), limitArg)
 
-	rows, err := tenantdb.Query(ctx, s.pool, q, args...)
+	rows, err := s.pool.Query(ctx, q, args...)
 	if err != nil {
 		// Fallback: shop window only (still ordered / limited — not unbounded)
 		return s.scanShopWindow(ctx, shopID, aliases, limit, cursorAt, cursorID)
@@ -461,7 +460,7 @@ func (s *Service) queryCandidates(
 }
 
 func (s *Service) queryByItem(ctx context.Context, shopID, itemID string, limit int) ([]eventRow, error) {
-	rows, err := tenantdb.Query(ctx, s.pool, `
+	rows, err := s.pool.Query(ctx, `
 		SELECT e.id, e.event_type, e.shop_id, e.item_id, e.batch_number, e.quantity,
 		       e.unit_cost, e.total_cost, e.payload, e.created_at,
 		       u.name, i.name, i.unit
@@ -509,7 +508,7 @@ func (s *Service) scanShopWindow(ctx context.Context, shopID string, aliases []s
 		WHERE %s
 		ORDER BY e.created_at DESC, e.id DESC
 		LIMIT $%d`, filter, n)
-	rows, err := tenantdb.Query(ctx, s.pool, q, args...)
+	rows, err := s.pool.Query(ctx, q, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -761,8 +760,8 @@ func (s *Service) Diagnostics(ctx context.Context, shopID, itemID string) (map[s
 		return nil, err
 	}
 	var total int
-	_ = tenantdb.QueryRow(ctx, s.pool, `SELECT COUNT(*)::int FROM "Event" WHERE shop_id = $1`, shopID).Scan(&total)
-	rows, err := tenantdb.Query(ctx, s.pool, `
+	_ = s.pool.QueryRow(ctx, `SELECT COUNT(*)::int FROM "Event" WHERE shop_id = $1`, shopID).Scan(&total)
+	rows, err := s.pool.Query(ctx, `
 		SELECT event_type, COUNT(*)::int FROM "Event"
 		WHERE shop_id = $1 GROUP BY event_type ORDER BY COUNT(*) DESC LIMIT 50`, shopID)
 	byType := []map[string]interface{}{}
@@ -776,7 +775,7 @@ func (s *Service) Diagnostics(ctx context.Context, shopID, itemID string) (map[s
 		}
 	}
 	var oldest, newest *time.Time
-	_ = tenantdb.QueryRow(ctx, s.pool, `SELECT MIN(created_at), MAX(created_at) FROM "Event" WHERE shop_id = $1`, shopID).Scan(&oldest, &newest)
+	_ = s.pool.QueryRow(ctx, `SELECT MIN(created_at), MAX(created_at) FROM "Event" WHERE shop_id = $1`, shopID).Scan(&oldest, &newest)
 	out := map[string]interface{}{
 		"shopId": shopID, "totalEvents": total, "byEventType": byType,
 	}
@@ -788,7 +787,7 @@ func (s *Service) Diagnostics(ctx context.Context, shopID, itemID string) (map[s
 	}
 	if itemID != "" {
 		var itemCount int
-		_ = tenantdb.QueryRow(ctx, s.pool, `
+		_ = s.pool.QueryRow(ctx, `
 			SELECT COUNT(*)::int FROM "Event"
 			WHERE shop_id = $1 AND (item_id = $2 OR payload->>'item_id' = $2 OR payload->>'itemId' = $2)`,
 			shopID, itemID).Scan(&itemCount)

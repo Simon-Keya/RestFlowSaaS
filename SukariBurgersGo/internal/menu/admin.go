@@ -4,7 +4,6 @@ import (
 	"context"
 	"fmt"
 	"github.com/restflow/api-go/internal/tenant"
-	"github.com/restflow/api-go/internal/tenantdb"
 	"time"
 
 	"github.com/google/uuid"
@@ -29,7 +28,7 @@ func (s *ResolutionService) ListCatalog(ctx context.Context, shopID string) ([]C
 	if err != nil {
 		return nil, err
 	}
-	rows, err := tenantdb.Query(ctx, s.pool, `
+	rows, err := s.pool.Query(ctx, `
 		SELECT id, menu_item_id, shop_id, name, production_type::text, recipe_id, stock_item_id, selling_price, active
 		FROM "CatalogMenuItem" WHERE shop_id = $1 ORDER BY name`, shopID)
 	if err != nil {
@@ -88,7 +87,7 @@ func (s *ResolutionService) CreateCatalogItem(ctx context.Context, in CreateCata
 		RETURNING id, menu_item_id, shop_id, name, production_type::text, recipe_id, stock_item_id, selling_price, active`
 	var c CatalogItem
 	var priceOut string
-	err := tenantdb.QueryRow(ctx, s.pool, q, id, in.MenuItemID, in.ShopID, in.Name, in.ProductionType, recipeID, stockID, price, now).
+	err := s.pool.QueryRow(ctx, q, id, in.MenuItemID, in.ShopID, in.Name, in.ProductionType, recipeID, stockID, price, now).
 		Scan(&c.ID, &c.MenuItemID, &c.ShopID, &c.Name, &c.ProductionType, &c.RecipeID, &c.StockItemID, &priceOut, &c.Active)
 	if err != nil {
 		return nil, fmt.Errorf("create catalog item: %w", err)
@@ -120,7 +119,7 @@ func (s *ResolutionService) ListCombos(ctx context.Context, shopID string) ([]Co
 	if err != nil {
 		return nil, err
 	}
-	rows, err := tenantdb.Query(ctx, s.pool, `
+	rows, err := s.pool.Query(ctx, `
 		SELECT id, combo_id, shop_id, name, selling_price, active FROM "Combo"
 		WHERE shop_id = $1 ORDER BY name`, shopID)
 	if err != nil {
@@ -137,7 +136,7 @@ func (s *ResolutionService) ListCombos(ctx context.Context, shopID string) ([]Co
 		if m, e := money.New(priceStr); e == nil {
 			c.SellingPrice = m.Float64()
 		}
-		grows, err := tenantdb.Query(ctx, s.pool, `
+		grows, err := s.pool.Query(ctx, `
 			SELECT group_index, menu_category_id, quantity FROM "ComboSelectionGroup"
 			WHERE combo_id = $1 ORDER BY group_index`, c.ID)
 		if err == nil {
@@ -177,7 +176,7 @@ func (s *ResolutionService) CreateCombo(ctx context.Context, in CreateComboInput
 	id := uuid.New().String()
 	now := time.Now().UTC()
 	price := money.FromFloat(in.SellingPrice).String()
-	tx, err := tenantdb.Begin(ctx, s.pool)
+	tx, err := s.pool.Begin(ctx)
 	if err != nil {
 		return nil, err
 	}

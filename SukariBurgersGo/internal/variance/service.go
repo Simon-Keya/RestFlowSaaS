@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"github.com/restflow/api-go/internal/tenant"
-	"github.com/restflow/api-go/internal/tenantdb"
 	"math"
 	"time"
 
@@ -68,7 +67,7 @@ func (s *Service) ListBatches(ctx context.Context, shopID string, flaggedOnly bo
 		offset = 0
 	}
 
-	rows, err := tenantdb.Query(ctx, s.pool, `
+	rows, err := s.pool.Query(ctx, `
 		SELECT e.id, e.event_type, e.total_cost::text, e.created_at, e.payload,
 		       u.name, u.email
 		FROM "Event" e
@@ -210,11 +209,11 @@ func (s *Service) listFromTable(ctx context.Context, shopID string, flaggedOnly 
 		where += ` AND flagged = true`
 	}
 	var total int
-	_ = tenantdb.QueryRow(ctx, s.pool, `SELECT COUNT(*) FROM "VarianceBatch" WHERE `+where, args...).Scan(&total)
+	_ = s.pool.QueryRow(ctx, `SELECT COUNT(*) FROM "VarianceBatch" WHERE `+where, args...).Scan(&total)
 	q := fmt.Sprintf(`SELECT id, batch_id, product_name, source, expected_qty, actual_qty, variance_qty, variance_pct,
 		value_affected::text, flagged, reason_code, lines, created_at
 		FROM "VarianceBatch" WHERE %s ORDER BY created_at DESC LIMIT %d OFFSET %d`, where, limit, offset)
-	rows, err := tenantdb.Query(ctx, s.pool, q, args...)
+	rows, err := s.pool.Query(ctx, q, args...)
 	if err != nil {
 		return nil, 0, err
 	}
@@ -262,7 +261,7 @@ func (s *Service) GetBatch(ctx context.Context, shopID, batchID string) (*Batch,
 		FROM "VarianceBatch" WHERE shop_id = $1 AND (batch_id = $2 OR id = $2)`
 	var b Batch
 	var valStr string
-	err := tenantdb.QueryRow(ctx, s.pool, q, shopID, batchID).Scan(&b.ID, &b.BatchID, &b.ShopID, &b.ProductItemID, &b.ProductName, &b.Source,
+	err := s.pool.QueryRow(ctx, q, shopID, batchID).Scan(&b.ID, &b.BatchID, &b.ShopID, &b.ProductItemID, &b.ProductName, &b.Source,
 		&b.ExpectedQty, &b.ActualQty, &b.VarianceQty, &b.VariancePct, &valStr,
 		&b.Flagged, &b.ReasonCode, &b.ReasonNote, &b.Lines, &b.ProductionID, &b.CreatedAt)
 	if err != nil {
@@ -276,7 +275,7 @@ func (s *Service) GetBatch(ctx context.Context, shopID, batchID string) (*Batch,
 
 func (s *Service) Flag(ctx context.Context, shopID, batchID, actorUserID string) error {
 	const q = `UPDATE "VarianceBatch" SET flagged = true, updated_at = $1 WHERE shop_id = $2 AND (batch_id = $3 OR id = $3)`
-	tag, err := tenantdb.Exec(ctx, s.pool, q, time.Now().UTC(), shopID, batchID)
+	tag, err := s.pool.Exec(ctx, q, time.Now().UTC(), shopID, batchID)
 	if err != nil {
 		return err
 	}
@@ -297,7 +296,7 @@ func (s *Service) Flag(ctx context.Context, shopID, batchID, actorUserID string)
 
 func (s *Service) SubmitReason(ctx context.Context, shopID, batchID, reasonCode, reasonNote, actorUserID string) error {
 	const q = `UPDATE "VarianceBatch" SET reason_code = $1, reason_note = $2, updated_at = $3 WHERE shop_id = $4 AND (batch_id = $5 OR id = $5)`
-	tag, err := tenantdb.Exec(ctx, s.pool, q, reasonCode, reasonNote, time.Now().UTC(), shopID, batchID)
+	tag, err := s.pool.Exec(ctx, q, reasonCode, reasonNote, time.Now().UTC(), shopID, batchID)
 	if err != nil {
 		return err
 	}

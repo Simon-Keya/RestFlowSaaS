@@ -2,7 +2,8 @@ package sync
 
 import (
 	"context"
-	"errors"
+	"fmt"
+	"strings"
 
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/restflow/api-go/internal/eventstore"
@@ -33,6 +34,13 @@ type BulkResult struct {
 	Results  []map[string]interface{} `json:"results"`
 }
 
+// Bulk sync is an acknowledgement/audit endpoint, not a privileged event
+// ingestion bypass. Domain mutations must replay through their authenticated,
+// validated domain endpoints and carry their own idempotency keys.
+func isOfflineEventAllowed(eventType string) bool {
+	return strings.TrimSpace(eventType) == eventstore.EventClientSyncAck
+}
+
 func (s *Service) Bulk(ctx context.Context, shopID, actorUserID string, events []BulkEvent) (*BulkResult, error) {
 	if len(events) == 0 {
 		return nil, apperrors.BadRequest("events array required")
@@ -49,54 +57,55 @@ func (s *Service) Bulk(ctx context.Context, shopID, actorUserID string, events [
 		actorPtr = &actorUserID
 	}
 	result := &BulkResult{Results: []map[string]interface{}{}}
-	seen := make(map[string]struct{}, len(events))
 	for _, ev := range events {
-		if ev.ClientID == "" {
+		if !isOfflineEventAllowed(ev.EventType) {
 			result.Failed++
-			result.Results = append(result.Results, map[string]interface{}{"error": "stable client_id required", "status": "failed"})
+			result.Results = append(result.Results, map[string]interface{}{"error": "event_type is not permitted through offline sync; use the authenticated domain endpoint", "client_id": ev.ClientID, "status": "rejected"})
 			continue
 		}
-		if _, duplicate := seen[ev.ClientID]; duplicate {
+		key := strings.TrimSpace(ev.IdempotencyKey)
+		if key == "" && strings.TrimSpace(ev.ClientID) != "" {
+			key = "offline-sync-" + strings.TrimSpace(ev.EventType) + "-" + strings.TrimSpace(ev.ClientID)
+		}
+		if key == "" || strings.TrimSpace(ev.ClientID) == "" {
 			result.Failed++
-			result.Results = append(result.Results, map[string]interface{}{"client_id": ev.ClientID, "error": "duplicate client_id in sync batch", "status": "failed"})
+			result.Results = append(result.Results, map[string]interface{}{"error": "client_id and a stable idempotency_key are required", "client_id": ev.ClientID, "status": "rejected"})
 			continue
 		}
-		seen[ev.ClientID] = struct{}{}
-		key := ev.IdempotencyKey
-		if key == "" {
-			key = "sync-client-" + ev.ClientID
+		payload := ev.Payload
+		if payload == nil {
+			payload = map[string]interface{}{}
 		}
-		payload := map[string]interface{}{
-			"shop_id":              shopID,
-			"client_id":            ev.ClientID,
-			"requested_event_type": ev.EventType,
-			"body":                 ev.Payload,
+		payload["shop_id"] = shopID
+		if ev.ClientID != "" {
+			payload["client_id"] = ev.ClientID
 		}
-		existing, findErr := s.eventStore.FindByIdempotencyKey(ctx, shopID, key)
-		if findErr != nil && !errors.Is(findErr, eventstore.ErrEventNotFound) {
-			result.Failed++
-			result.Results = append(result.Results, map[string]interface{}{"client_id": ev.ClientID, "error": findErr.Error(), "status": "failed"})
-			continue
-		}
-		event, appendErr := s.eventStore.Append(ctx, eventstore.AppendInput{
-			// Offline bulk sync is an audit acknowledgement only. Business events
-			// must be replayed through their normal domain endpoint and validation.
-			EventType: eventstore.EventClientSyncAck, ActorUserID: actorPtr,
-			IdempotencyKey: key, Payload: payload,
+		event, err := s.eventStore.Append(ctx, eventstore.AppendInput{
+			EventType: ev.EventType, ActorUserID: actorPtr, IdempotencyKey: key, Payload: payload,
 		})
-		if appendErr != nil {
+		if err != nil {
 			result.Failed++
-			result.Results = append(result.Results, map[string]interface{}{"client_id": ev.ClientID, "error": appendErr.Error(), "status": "failed"})
+			result.Results = append(result.Results, map[string]interface{}{
+				"client_id": ev.ClientID, "error": err.Error(), "status": "failed",
+			})
 			continue
 		}
-		status := "accepted"
-		if existing != nil {
-			result.Replayed++
-			status = "replayed"
-		} else {
-			result.Accepted++
+		// Append performs an atomic idempotency check under the tenant transaction.
+		// A retry returns the existing event; do not perform an unsafe preflight read.
+		result.Accepted++
+		result.Results = append(result.Results, map[string]interface{}{
+			"client_id": ev.ClientID, "event_id": event.ID, "status": "accepted_or_replayed",
+		})
+		// Ack is also idempotent and must not be silently discarded on failure.
+		_, ackErr := s.eventStore.Append(ctx, eventstore.AppendInput{
+			EventType: eventstore.EventClientSyncAck, ActorUserID: actorPtr,
+			IdempotencyKey: fmt.Sprintf("sync-ack-%s", event.ID),
+			Payload:        map[string]interface{}{"event_id": event.ID, "client_id": ev.ClientID, "shop_id": shopID},
+		})
+		if ackErr != nil {
+			result.Failed++
+			result.Results = append(result.Results, map[string]interface{}{"client_id": ev.ClientID, "event_id": event.ID, "error": "event accepted but acknowledgement failed; retry with the same idempotency key", "status": "ack_pending"})
 		}
-		result.Results = append(result.Results, map[string]interface{}{"client_id": ev.ClientID, "event_id": event.ID, "status": status})
 	}
 	return result, nil
 }

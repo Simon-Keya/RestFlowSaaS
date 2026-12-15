@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"github.com/restflow/api-go/internal/tenant"
-	"github.com/restflow/api-go/internal/tenantdb"
 	"strings"
 	"time"
 
@@ -43,7 +42,7 @@ func (s *Service) Record(ctx context.Context, in RecordInput) (map[string]interf
 	// Nest: resolve name/unit from catalog when missing
 	if in.ItemName == "" || in.Unit == "" {
 		var name, unit string
-		_ = tenantdb.QueryRow(ctx, s.pool, `SELECT COALESCE(name,''), COALESCE(unit,'pcs') FROM "Item" WHERE item_id = $1`, in.ItemID).Scan(&name, &unit)
+		_ = s.pool.QueryRow(ctx, `SELECT COALESCE(name,''), COALESCE(unit,'pcs') FROM "Item" WHERE item_id = $1`, in.ItemID).Scan(&name, &unit)
 		if in.ItemName == "" {
 			in.ItemName = name
 		}
@@ -60,7 +59,7 @@ func (s *Service) Record(ctx context.Context, in RecordInput) (map[string]interf
 	// Nest: value = qty × avg unit cost when client omits unit_cost
 	if in.UnitCost <= 0 {
 		var avgStr *string
-		_ = tenantdb.QueryRow(ctx, s.pool, `
+		_ = s.pool.QueryRow(ctx, `
 			SELECT avg_unit_cost::text FROM "InventoryProjection"
 			WHERE shop_id = $1 AND item_id = $2`, in.ShopID, in.ItemID).Scan(&avgStr)
 		if avgStr != nil && *avgStr != "" {
@@ -121,7 +120,7 @@ func (s *Service) Analytics(ctx context.Context, shopID string, from, to *time.T
 		from = &f
 	}
 	// Prefer Event history so names/causes match Nest analytics for the web UI.
-	rows, err := tenantdb.Query(ctx, s.pool, `
+	rows, err := s.pool.Query(ctx, `
 		SELECT e.item_id, e.quantity, e.total_cost::text, e.waste_reason, e.payload, e.created_at,
 		       i.name, i.unit
 		FROM "Event" e

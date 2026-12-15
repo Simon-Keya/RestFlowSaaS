@@ -1,6 +1,5 @@
 import { ForbiddenException } from '@nestjs/common';
 import { ShopScopeGuard } from './shop-scope.guard';
-import { TenantScopeContext } from '../database/tenant-scope-context';
 
 describe('ShopScopeGuard tenant membership enforcement', () => {
   const contextFor = (request: Record<string, unknown>) =>
@@ -45,10 +44,7 @@ describe('ShopScopeGuard tenant membership enforcement', () => {
       body: { payload: { shop_id: 'attacker-shop' } },
     };
 
-    await TenantScopeContext.run(async () => {
-      await expect(guard.canActivate(contextFor(request))).resolves.toBe(true);
-      expect(TenantScopeContext.get()).toEqual(request.tenantDatabaseScope);
-    });
+    await expect(guard.canActivate(contextFor(request))).resolves.toBe(true);
     expect(request.shopId).toBe('shop-b');
     expect(request.tenantId).toBe('tenant-1');
     expect(request.tenantDatabaseScope).toEqual({

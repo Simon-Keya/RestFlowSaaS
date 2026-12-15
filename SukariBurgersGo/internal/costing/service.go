@@ -3,7 +3,6 @@ package costing
 import (
 	"context"
 	"github.com/restflow/api-go/internal/tenant"
-	"github.com/restflow/api-go/internal/tenantdb"
 	"strings"
 
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -30,7 +29,7 @@ func (s *Service) SKU(ctx context.Context, shopID, itemID string) (map[string]in
 
 	var stock float64
 	var valStr, avgStr string
-	err := tenantdb.QueryRow(ctx, s.pool, `
+	err := s.pool.QueryRow(ctx, `
 		SELECT available_stock, COALESCE(total_value,0)::text, COALESCE(avg_unit_cost,0)::text
 		FROM "InventoryProjection" WHERE shop_id=$1 AND item_id=$2`, shopID, itemID).
 		Scan(&stock, &valStr, &avgStr)
@@ -92,14 +91,14 @@ func (s *Service) SKU(ctx context.Context, shopID, itemID string) (map[string]in
 func (s *Service) latestProductionUnitCost(ctx context.Context, shopID, itemID string) float64 {
 	var ucStr *string
 	var payload []byte
-	err := tenantdb.QueryRow(ctx, s.pool, `
+	err := s.pool.QueryRow(ctx, `
 		SELECT unit_cost::text, payload::text
 		FROM "Event"
 		WHERE shop_id = $1 AND item_id = $2 AND event_type = 'production_finished'
 		ORDER BY created_at DESC LIMIT 1`, shopID, itemID).Scan(&ucStr, &payload)
 	if err != nil {
 		// table might use lowercase event
-		_ = tenantdb.QueryRow(ctx, s.pool, `
+		_ = s.pool.QueryRow(ctx, `
 			SELECT unit_cost::text, payload::text
 			FROM event
 			WHERE shop_id = $1 AND item_id = $2 AND type = 'production_finished'
@@ -117,7 +116,7 @@ func (s *Service) latestProductionUnitCost(ctx context.Context, shopID, itemID s
 func (s *Service) recipeCostPerYield(ctx context.Context, shopID, itemID string) float64 {
 	var recipeID string
 	var yield float64
-	err := tenantdb.QueryRow(ctx, s.pool, `
+	err := s.pool.QueryRow(ctx, `
 		SELECT id, COALESCE(standard_yield, 0)
 		FROM "Recipe"
 		WHERE shop_id = $2 AND is_active AND (item_id = $1 OR recipe_code = $1)
@@ -125,7 +124,7 @@ func (s *Service) recipeCostPerYield(ctx context.Context, shopID, itemID string)
 	if err != nil || recipeID == "" {
 		return 0
 	}
-	rows, err := tenantdb.Query(ctx, s.pool, `
+	rows, err := s.pool.Query(ctx, `
 		SELECT ri.quantity_per_unit, COALESCE(ri.unit_cost,0)::text, ri.raw_item_id
 		FROM "RecipeIngredient" ri WHERE ri.recipe_id = $1
 		  AND EXISTS (SELECT 1 FROM "Recipe" r WHERE r.id = $1 AND r.shop_id = $2)`, recipeID, shopID)
@@ -146,7 +145,7 @@ func (s *Service) recipeCostPerYield(ctx context.Context, shopID, itemID string)
 		}
 		if uc <= 0 && rawID != "" {
 			var avg string
-			_ = tenantdb.QueryRow(ctx, s.pool, `
+			_ = s.pool.QueryRow(ctx, `
 				SELECT COALESCE(avg_unit_cost,0)::text FROM "InventoryProjection"
 				WHERE shop_id=$1 AND item_id=$2`, shopID, rawID).Scan(&avg)
 			if m, e := money.New(avg); e == nil {
@@ -157,7 +156,7 @@ func (s *Service) recipeCostPerYield(ctx context.Context, shopID, itemID string)
 	}
 	if yield <= 0 {
 		// try output standard quantity
-		_ = tenantdb.QueryRow(ctx, s.pool, `
+		_ = s.pool.QueryRow(ctx, `
 			SELECT COALESCE(SUM(standard_quantity),0) FROM "RecipeOutput"
 			WHERE recipe_id = $1 AND COALESCE(is_active,true)`, recipeID).Scan(&yield)
 	}

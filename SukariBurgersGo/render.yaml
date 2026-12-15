@@ -21,6 +21,8 @@ services:
         sync: false
       - key: DATABASE_URL
         sync: false
+      - key: CONTROL_DATABASE_URL
+        sync: false
       - key: BASE_URL
         sync: false
       - key: MPESA_ENV
@@ -41,3 +43,22 @@ services:
         sync: false
       - key: STRIPE_WEBHOOK_SECRET
         sync: false
+  - type: worker
+    name: sukariburgers-go-worker
+    runtime: docker
+    plan: starter
+    dockerfilePath: ./Dockerfile.worker
+    dockerContext: .
+    envVars:
+      - key: APP_ENV
+        value: production
+      - key: RESTFLOW_ROLE
+        value: worker
+      - key: DATABASE_URL
+        sync: false
+      - key: CONTROL_DATABASE_URL
+        sync: false
+      - key: WORKER_MAX_CONNS
+        value: "3"
+      - key: WORKER_REPORT_DIR
+        value: /tmp/restflow-reports

@@ -11,18 +11,19 @@ import (
 )
 
 type Config struct {
-	Env         string
-	Port        int
-	BaseURL     string
-	DatabaseURL string
-	DirectURL   string
-	JWT         JWTConfig
-	CORS        CORSConfig
-	MPesa       MPesaConfig
-	Stripe      StripeConfig
-	RedisURL    string
-	LogLevel    string
-	HTTP        HTTPConfig
+	Env                string
+	Port               int
+	BaseURL            string
+	DatabaseURL        string
+	DirectURL          string
+	ControlDatabaseURL string
+	JWT                JWTConfig
+	CORS               CORSConfig
+	MPesa              MPesaConfig
+	Stripe             StripeConfig
+	RedisURL           string
+	LogLevel           string
+	HTTP               HTTPConfig
 	// Observability (all optional — zero config = disabled/no-op)
 	SentryDSN         string
 	SentryEnvironment string
@@ -104,11 +105,12 @@ func Load() (*Config, error) {
 	}
 
 	cfg := &Config{
-		Env:         env,
-		Port:        getEnvInt("PORT", 3000),
-		BaseURL:     os.Getenv("BASE_URL"),
-		DatabaseURL: getEnv("DATABASE_URL", "postgresql://postgres:postgres@localhost:5432/restflow?sslmode=disable"),
-		DirectURL:   os.Getenv("DIRECT_URL"),
+		Env:                env,
+		Port:               getEnvInt("PORT", 3000),
+		BaseURL:            os.Getenv("BASE_URL"),
+		DatabaseURL:        getEnv("DATABASE_URL", "postgresql://postgres:postgres@localhost:5432/restflow?sslmode=disable"),
+		DirectURL:          os.Getenv("DIRECT_URL"),
+		ControlDatabaseURL: strings.TrimSpace(os.Getenv("CONTROL_DATABASE_URL")),
 		JWT: JWTConfig{
 			Secret:    jwtSecret,
 			ExpiresIn: expiresIn,

@@ -13,7 +13,6 @@ import (
 	"github.com/restflow/api-go/internal/config"
 	"github.com/restflow/api-go/internal/eventstore"
 	"github.com/restflow/api-go/internal/repository"
-	"github.com/restflow/api-go/internal/tenant"
 	"github.com/restflow/api-go/internal/worker"
 	"github.com/restflow/api-go/pkg/logging"
 )
@@ -48,9 +47,21 @@ func main() {
 	}
 	defer pool.Close()
 
+	controlPool, err := repository.NewControlPlanePool(ctx, cfg)
+	if err != nil {
+		log.Error("control-plane db", "error", err)
+		os.Exit(1)
+	}
+	defer controlPool.Close()
+
 	es := eventstore.NewStore(pool, log)
-	runner := worker.NewRunner(pool, es, log)
-	if err := runner.EnsureSchema(ctx); err != nil {
+	runner := worker.NewRunner(pool, controlPool, es, log)
+	if cfg.IsProduction() {
+		if err := runner.CheckSchema(ctx); err != nil {
+			log.Error("schema", "error", err)
+			os.Exit(1)
+		}
+	} else if err := runner.EnsureSchema(ctx); err != nil {
 		log.Error("schema", "error", err)
 		os.Exit(1)
 	}
@@ -115,13 +126,7 @@ func main() {
 			fmt.Fprintln(os.Stderr, "enqueue requires an explicit --shop-id=<id>")
 			os.Exit(1)
 		}
-		systemScope, err := tenant.NewResolver(pool).ResolveSystemShop(ctx, *shopID)
-		if err != nil {
-			fmt.Fprintf(os.Stderr, "resolve active tenant shop: %v\n", err)
-			os.Exit(1)
-		}
-		jobCtx := tenant.WithContext(ctx, systemScope)
-		job, err := runner.Jobs().Enqueue(jobCtx, jobType, shopID, payload, strPtr("cli"))
+		job, err := runner.Jobs().Enqueue(ctx, jobType, shopID, payload, strPtr("cli"))
 		if err != nil {
 			fmt.Fprintf(os.Stderr, "enqueue: %v\n", err)
 			os.Exit(1)
@@ -162,13 +167,7 @@ func main() {
 			os.Exit(1)
 		}
 		shopID := strings.TrimSpace(os.Args[2])
-		systemScope, err := tenant.NewResolver(pool).ResolveSystemShop(ctx, shopID)
-		if err != nil {
-			log.Error("resolve active tenant shop", "error", err)
-			os.Exit(1)
-		}
-		jobCtx := tenant.WithContext(ctx, systemScope)
-		job, err := runner.Jobs().Enqueue(jobCtx, worker.TypeFullProjectionRebuild, &shopID, map[string]interface{}{
+		job, err := runner.Jobs().Enqueue(ctx, worker.TypeFullProjectionRebuild, &shopID, map[string]interface{}{
 			"shop_id": shopID,
 		}, strPtr("cli"))
 		if err != nil {

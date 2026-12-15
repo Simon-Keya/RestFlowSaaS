@@ -1,60 +1,54 @@
 # RestFlow — External Verification Checklist
 
-This list contains only checks that require infrastructure, credentials, deployment access, or physical devices. Internal code gaps are tracked in `RESTFLOW_FINAL_ENGINEERING_COMPLETION_REPORT.md` and must not be relabelled as external validation.
+Only checks that need infrastructure, credentials, or devices outside this package.
 
-## 1. PostgreSQL migration and integration environment
+## 1. Disposable Postgres: migrate + RLS isolation
 
-**Required:** disposable PostgreSQL 15+ instance with the current schema and a non-owner runtime role.
+**Why external:** No local Postgres in the completion environment.
 
-- Apply all Nest Prisma migrations and Go SQL migrations in their intended order.
-- Verify the finished-good batch and movement ledger schema, constraints, append-only trigger, and policy coverage test.
-- Run integration tests for tenant isolation, physical batch FEFO allocation, rollback, duplicate replay, and concurrent POS/adjustment operations.
-- Verify RLS remains disabled until the separate activation migration is approved and all internal adoption gates pass.
-- After activation is authorized, verify tenant A, tenant B, missing scope, and malformed scope as the actual non-owner application role.
+**Steps:**
 
-## 2. Go CI toolchain and dependency access
+1. Provision empty Postgres 15+.
+2. Run Prisma migrations in order including `20261208120000_*` and `20261208130000_*`, `20261208140000_*`.
+3. Create app role that is **not** table owner; grant DML only.
+4. In a transaction, `set_config` for tenant A / shop `1`; `SELECT count(*) FROM "InventoryProjection"`.
+5. Change `app.shop_id` to a foreign shop; expect **0** rows under FORCE RLS.
+6. Confirm missing `app.shop_id` yields **0** rows (fail closed).
 
-**Required:** CI runner with module proxy/network access and supported Go toolchain.
+**Evidence:** SQL session transcript.
 
-- Run `go test ./...`.
-- Run `go build ./cmd/api` and worker build targets.
-- Run static analysis and race-enabled tests for event store, tenantdb, workers, payment callbacks, and finished goods.
+## 2. Go toolchain CI
 
-## 3. NestJS and mobile CI
+**Why external:** Module/toolchain requires Go ≥1.25; proxy 502 locally.
 
-**Required:** dependency installation and generated Prisma Client.
+**Steps:** GitHub Actions `go-ci.yml` on a runner with network; `go test ./...`, `go build ./cmd/api`.
 
-- Run Prisma schema validation and client generation.
-- Run API semantic type checking, build, and Jest suite.
-- Run mobile `tsc --noEmit` and platform builds.
+## 3. Nest + Web build
 
-## 4. Payment provider test accounts
+**Why external:** Dependencies not installed here.
 
-**Required:** Stripe test credentials, Safaricom Daraja sandbox credentials, configured callback URLs, and webhook secrets.
+**Steps:** `npm install && npm run build` in `apps/api` and `apps/web`.
 
-- Test M-Pesa successful, failed, amount mismatch, phone mismatch, duplicate receipt, callback replay, and delayed callback scenarios.
-- Test Stripe signature rejection, successful/failed PaymentIntent, amount/currency/order mismatch, duplicate/out-of-order webhooks, refunds, and reconciliation.
-- Verify subscription invoice lifecycle and billing portal against provider test accounts.
+## 4. Stripe portal
 
-## 5. Deployment smoke tests
+**Why external:** Live secret key and Customer objects.
 
-**Required:** Render or target-host account, production-like environment variables, and database access.
+**Steps:** Set `STRIPE_SECRET_KEY`, link `stripe_customer_id`, implement `billingPortal.sessions.create`, open portal.
 
-- Deploy using the updated deployment runbook.
-- Verify authentication, tenant/branch switching, staff authorization, inventory, receiving, POS, payments, reporting, subscription restrictions, and audit events.
-- Verify application, provider-resolver, and worker database roles have only their intended privileges.
+## 5. M-Pesa / payment webhooks
 
-## 6. Physical-device offline POS
+**Why external:** Provider credentials and public callback URL.
 
-**Required:** Android/iOS test devices and a production-like API.
+## 6. Render (or host) deploy
 
-- Create sales offline, terminate/restart the app, restore connectivity, and verify durable replay.
-- Exercise duplicate replay, partial network failures, stale price/catalogue, revoked user, closed shift, stock contention, and needs-review recovery.
-- Verify no local action disappears without an auditable outcome.
+**Why external:** Cloud account.
 
-## 7. Representative load and concurrency environment
+**Steps:** Follow `RESTFLOW_FIRST_DEPLOYMENT_RUNBOOK.md`; smoke login, `/me/context`, inventory, POS.
 
-**Required:** staging database and representative workload generator.
+## 7. Real-device offline POS
 
-- Stress concurrent POS sales, batch receiving, finished-good adjustments, payment callbacks, projections, report exports, and worker retries.
-- Measure lock waits, transaction durations, pool saturation, queue lag, and report query cost.
+**Why external:** Physical device / Expo build.
+
+## 8. Load / concurrency on representative infra
+
+**Why external:** Staging scale environment.

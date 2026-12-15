@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"github.com/restflow/api-go/internal/tenant"
-	"github.com/restflow/api-go/internal/tenantdb"
 	"strings"
 	"time"
 
@@ -28,7 +27,7 @@ func (s *Service) Summary(ctx context.Context, shopID string, from, to time.Time
 		from = to.AddDate(0, 0, -30)
 	}
 
-	rows, err := tenantdb.Query(ctx, s.pool, `
+	rows, err := s.pool.Query(ctx, `
 		SELECT payload, created_at, total_cost::text FROM "Event"
 		WHERE shop_id = $1
 		  AND event_type IN ('pos_sale','pos_order_created','ORDER_PAID','sale_completed')
@@ -161,7 +160,7 @@ func (s *Service) Summary(ctx context.Context, shopID string, from, to time.Time
 	for id, pr := range byProd {
 		if pr.name == id {
 			var n *string
-			_ = tenantdb.QueryRow(ctx, s.pool, `SELECT name FROM "Item" WHERE item_id = $1`, id).Scan(&n)
+			_ = s.pool.QueryRow(ctx, `SELECT name FROM "Item" WHERE item_id = $1`, id).Scan(&n)
 			if n != nil && *n != "" {
 				pr.name = *n
 			}
@@ -274,7 +273,7 @@ func (s *Service) Alerts(ctx context.Context, shopID string) ([]map[string]inter
 }
 
 func (s *Service) productHistory(ctx context.Context, shopID, productID string) ([]map[string]interface{}, float64) {
-	rows, err := tenantdb.Query(ctx, s.pool, `
+	rows, err := s.pool.Query(ctx, `
 		SELECT payload, created_at FROM "Event"
 		WHERE shop_id = $1 AND event_type IN ('pos_sale','pos_order_created','ORDER_PAID','sale_completed')
 		ORDER BY created_at ASC LIMIT 5000`, shopID)
@@ -325,7 +324,7 @@ func (s *Service) productHistory(ctx context.Context, shopID, productID string) 
 }
 
 func (s *Service) menuHistory(ctx context.Context, shopID, menuItemID string) ([]map[string]interface{}, float64) {
-	rows, err := tenantdb.Query(ctx, s.pool, `
+	rows, err := s.pool.Query(ctx, `
 		SELECT payload, created_at FROM "Event"
 		WHERE shop_id = $1 AND event_type IN ('pos_sale','pos_order_created','ORDER_PAID','sale_completed')
 		ORDER BY created_at ASC LIMIT 5000`, shopID)

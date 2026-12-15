@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"github.com/restflow/api-go/internal/tenant"
-	"github.com/restflow/api-go/internal/tenantdb"
 	"sort"
 	"time"
 
@@ -47,7 +46,7 @@ func (s *Service) ActiveOrders(ctx context.Context, shopID string) ([]Order, err
 		return nil, err
 	}
 	since := time.Now().UTC().Add(-48 * time.Hour)
-	rows, err := tenantdb.Query(ctx, s.pool, `
+	rows, err := s.pool.Query(ctx, `
 		SELECT event_type, created_at, payload
 		FROM "Event"
 		WHERE shop_id = $1

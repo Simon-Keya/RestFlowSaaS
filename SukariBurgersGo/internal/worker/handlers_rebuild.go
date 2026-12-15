@@ -30,9 +30,12 @@ func NewRebuildHandler(pool *pgxpool.Pool, es *eventstore.Store, engine *project
 }
 
 func (h *RebuildHandler) Run(ctx context.Context, job *Job, jobs *Store) error {
-	ctx, shopID, err := withJobTenantScope(ctx, h.pool, job)
+	shopID, err := requireJobShopID(job)
 	if err != nil {
 		return fmt.Errorf("resolve worker tenant scope: %w", err)
+	}
+	if !tenantdb.HasTenantTx(ctx) {
+		return fmt.Errorf("tenant-scoped worker execution requires an active tenant transaction")
 	}
 
 	confirmClear := job.PayloadBool("confirm_clear", false)
@@ -83,12 +86,12 @@ func (h *RebuildHandler) Run(ctx context.Context, job *Job, jobs *Store) error {
 		}
 
 		for _, ev := range events {
-			err := tenantdb.WithTenantTx(ctx, h.pool, pgx.TxOptions{}, func(txctx context.Context, tx pgx.Tx) error {
-				return h.engine.UpdateProjections(txctx, tx, ev)
+			err := tenantdb.WithTenantTx(ctx, h.pool, pgx.TxOptions{}, func(txCtx context.Context, tx pgx.Tx) error {
+				return h.engine.UpdateProjections(txCtx, tx, ev)
 			})
 			if err != nil {
 				h.log.Error("projection failed", "event_id", ev.ID, "type", ev.EventType, "error", err)
-				// Strategy C: skip bad event, continue stream
+				// Strategy C: skip bad event, continue stream. Each event update is atomic.
 			}
 			processed++
 			afterTime = &ev.CreatedAt
@@ -117,9 +120,7 @@ func (h *RebuildHandler) Run(ctx context.Context, job *Job, jobs *Store) error {
 }
 
 func (h *RebuildHandler) clearProjections(ctx context.Context, shopID, filter string) error {
-	if shopID == "" || shopID == "*" {
-		return fmt.Errorf("projection rebuild requires explicit shop scope")
-	}
+	// Only when confirm_clear=true
 	tables := []string{}
 	switch filter {
 	case "inventory":
@@ -131,12 +132,15 @@ func (h *RebuildHandler) clearProjections(ctx context.Context, shopID, filter st
 	default:
 		tables = []string{`"InventoryProjection"`, `"SalesProjection"`, `"WasteProjection"`}
 	}
-	return tenantdb.WithTenantTx(ctx, h.pool, pgx.TxOptions{}, func(txctx context.Context, tx pgx.Tx) error {
-		for _, tbl := range tables {
-			if _, err := tx.Exec(txctx, fmt.Sprintf(`DELETE FROM %s WHERE shop_id = $1`, tbl), shopID); err != nil {
-				return err
-			}
+	for _, tbl := range tables {
+		var err error
+		if shopID == "" || shopID == "*" {
+			return fmt.Errorf("refusing unscoped projection clear")
 		}
-		return nil
-	})
+		_, err = tenantdb.ExecutorFor(ctx, h.pool).Exec(ctx, fmt.Sprintf(`DELETE FROM %s WHERE shop_id = $1`, tbl), shopID)
+		if err != nil {
+			return err
+		}
+	}
+	return nil
 }

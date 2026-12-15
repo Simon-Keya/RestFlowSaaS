@@ -8,12 +8,12 @@ import {
   forwardRef,
 } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
+import { TenantScopeContext } from '../common/database/tenant-scope-context';
+import { withTenantDatabaseScope } from '../common/database/tenant-transaction';
 import { PrismaService } from '../../prisma/prisma.service';
 import { ProjectionEngineService } from './projection-engine.service';
 import { normalizeSku } from '../common/utils/sku.util';
 import { toMoneyNumber } from '../common/utils/money.util';
-import { setTenantDatabaseScope, withTenantDatabaseScope, type TenantDatabaseScope } from '../common/database/tenant-transaction';
-import { TenantScopeContext } from '../common/database/tenant-scope-context';
 import {
   payloadsEqual,
   resolveShopIdFromPayload,
@@ -69,29 +69,6 @@ export class EventStoreService {
     /** Internal atomic stock-batch write-off; not a public API field. */
     batch_writeoff?: { batchId: string; shopId: string; itemId: string; expectedQty: number };
     batch_waste?: { batchId?: string; shopId: string; itemId: string; quantity: number; unitCost: number; userId?: string };
-    /** Optional related waste event persisted atomically with the parent stock event. */
-    related_waste_event?: { idempotencyKey: string; quantity: number; unitCost: number; totalValue: number; wasteReason: string; payload: Record<string, unknown> };
-    /** Additional domain events that must commit atomically with the parent event. */
-    related_events?: Array<{
-      event_type: string;
-      idempotency_key: string;
-      payload: Record<string, unknown>;
-      item_id?: string;
-      quantity?: number;
-      unit_cost?: number;
-      total_cost?: number;
-      batch_number?: string;
-      waste_reason?: string;
-    }>;
-    /** Update an existing source event in the same transaction as the decision event. */
-    source_event_update?: {
-      eventId: string;
-      shopId: string;
-      approvedById: string;
-      payload: Record<string, unknown>;
-    };
-    /** Trusted request/worker scope; never populate from the event payload. */
-    tenant_scope?: TenantDatabaseScope;
   }) {
     const requestedShopId = asString(data.payload?.shop_id ?? data.payload?.shopId, '').trim();
     if (!requestedShopId) {
@@ -99,11 +76,6 @@ export class EventStoreService {
     }
     if (!data.idempotency_key?.trim()) {
       throw new BadRequestException('idempotency_key is required for every event write');
-    }
-    const tenantScope = data.tenant_scope ?? TenantScopeContext.get();
-    if (!tenantScope) throw new ForbiddenException('Trusted tenant scope is required for event writes');
-    if (tenantScope.shopId !== requestedShopId) {
-      throw new ForbiddenException('Event shop does not match the trusted request tenant scope');
     }
     if (data.batch_writeoff && data.batch_writeoff.shopId !== requestedShopId) {
       throw new BadRequestException('Batch write-off shop scope does not match event shop scope');
@@ -121,7 +93,26 @@ export class EventStoreService {
       if (typeof payload.itemId === 'string') payload.itemId = businessItemId;
     }
     const shopId = requestedShopId;
+    const tenantScope = TenantScopeContext.get();
+    if (!tenantScope || tenantScope.shopId !== shopId) {
+      throw new BadRequestException('Trusted tenant scope is required and must match event shop');
+    }
     const scopedIdempotencyKey = `${shopId}:${data.idempotency_key}`;
+
+    // Fast path: identical replay outside the write lock
+    const existing = await withTenantDatabaseScope(this.prisma, tenantScope, (tx) => tx.event.findUnique({
+      where: { idempotency_key: scopedIdempotencyKey },
+    }));
+
+    if (existing) {
+      if (payloadsEqual(existing.payload, payload)) {
+        this.logger.debug(`Idempotent replay: ${scopedIdempotencyKey}`);
+        return existing;
+      }
+      throw new ConflictException(
+        'Idempotency key already used with different payload',
+      );
+    }
 
     const quantity = this.resolveQuantity(data);
     const unitCost =
@@ -151,11 +142,18 @@ export class EventStoreService {
     const approvedById = asUuid(data.approved_by_id);
 
     let event;
-    const relatedEvents: unknown[] = [];
     try {
       // Atomic: ensure master Item + insert Event (idempotency unique enforces races)
       event = await this.prisma.$transaction(async (tx: TxClient) => {
-        if (tenantScope) await setTenantDatabaseScope(tx, tenantScope);
+        await tx.$queryRaw(Prisma.sql`
+          SELECT
+            set_config('app.user_id', ${tenantScope.userId}, true),
+            set_config('app.tenant_id', ${tenantScope.tenantId}, true),
+            set_config('app.shop_id', ${tenantScope.shopId}, true),
+            set_config('app.internal_shop_id', ${tenantScope.internalShopId}, true),
+            set_config('app.membership_id', ${tenantScope.membershipId}, true),
+            set_config('app.role', ${tenantScope.role}, true)
+        `);
         let transactionalTotalCostMoney = totalCostMoney;
         let transactionalUnitCostMoney = unitCostMoney;
         let transactionalBatchNumber = data.batch_number;
@@ -174,40 +172,6 @@ export class EventStoreService {
 
         if (businessItemId) {
           await this.ensureItemExistsTx(tx, businessItemId, payload);
-        }
-
-        // Finished goods are physical lots, not just aggregate projections. Lock the
-        // selected lot before applying any adjustment so concurrent decrements cannot
-        // oversell it. The event and lot mutation share this database transaction.
-        const isFinishedGoodsReceipt = data.event_type === 'finished_good_added';
-        const isFinishedGoodsAdjustment = data.event_type === 'finished_good_adjusted';
-        const adjustmentQuantity = Number(payload.adjustment_quantity ?? quantity ?? 0);
-        const finishedGoodBatchNumber = asString(data.batch_number ?? payload.batch_number, '').trim();
-        let finishedGoodBatchId: string | null = null;
-        if ((isFinishedGoodsReceipt || isFinishedGoodsAdjustment) && businessItemId) {
-          await tx.$queryRaw`SELECT pg_advisory_xact_lock(hashtext(${shopId}), hashtext(${businessItemId}))`;
-        }
-        if (isFinishedGoodsAdjustment) {
-          if (!businessItemId || !finishedGoodBatchNumber || !Number.isFinite(adjustmentQuantity) || adjustmentQuantity === 0) {
-            throw new BadRequestException('Finished-goods adjustment requires item, batch number, and non-zero quantity');
-          }
-          const lockedLots = await tx.$queryRaw<Array<{ id: string; qty_remaining: number }>>`
-            SELECT id, qty_remaining FROM "FinishedGoodBatch"
-            WHERE shop_id = ${shopId} AND item_id = ${businessItemId} AND batch_number = ${finishedGoodBatchNumber}
-            FOR UPDATE`;
-          if (lockedLots.length !== 1) {
-            throw new ConflictException('Finished-goods batch does not exist in this shop');
-          }
-          finishedGoodBatchId = lockedLots[0].id;
-          const available = Number(lockedLots[0].qty_remaining);
-          if (adjustmentQuantity < 0 && available + 1e-9 < Math.abs(adjustmentQuantity)) {
-            throw new ConflictException(`Insufficient finished-goods batch quantity; available ${available}`);
-          }
-          const changed = await tx.finishedGoodBatch.updateMany({
-            where: { id: lockedLots[0].id, shop_id: shopId, item_id: businessItemId, qty_remaining: { gte: adjustmentQuantity < 0 ? Math.abs(adjustmentQuantity) : 0 } },
-            data: { qty_remaining: { increment: adjustmentQuantity } },
-          });
-          if (changed.count !== 1) throw new ConflictException('Finished-goods batch quantity changed; retry the adjustment');
         }
 
         // Keep the physical batch deduction and durable waste event in one
@@ -318,183 +282,9 @@ export class EventStoreService {
           },
         });
 
-        if (data.event_type === 'finished_good_added') {
-          if (!businessItemId || !finishedGoodBatchNumber || !Number.isFinite(Number(quantity)) || Number(quantity) <= 0) {
-            throw new BadRequestException('Finished-goods receipt requires item, batch number, and positive quantity');
-          }
-          const receivedQty = Number(quantity);
-          const cost = Number(unitCost ?? 0);
-          const expiry = data.expiry_date ?? null;
-          const existingLot = await tx.$queryRaw<Array<{ id: string }>>`
-            SELECT id FROM "FinishedGoodBatch"
-            WHERE shop_id = ${shopId} AND item_id = ${businessItemId} AND batch_number = ${finishedGoodBatchNumber}
-            FOR UPDATE`;
-          if (existingLot.length > 0) {
-            const updatedLot = await tx.finishedGoodBatch.update({
-              where: { id: existingLot[0].id },
-              data: { qty_received: { increment: receivedQty }, qty_remaining: { increment: receivedQty }, unit_cost: cost, expiry_date: expiry },
-              select: { id: true },
-            });
-            finishedGoodBatchId = updatedLot.id;
-          } else {
-            const newLot = await tx.finishedGoodBatch.create({
-              data: { shop_id: shopId, item_id: businessItemId, batch_number: finishedGoodBatchNumber, qty_received: receivedQty, qty_remaining: receivedQty, unit_cost: cost, expiry_date: expiry, source_event_id: created.id },
-              select: { id: true },
-            });
-            finishedGoodBatchId = newLot.id;
-          }
-          await tx.finishedGoodMovement.create({
-            data: {
-              shop_id: shopId, batch_id: finishedGoodBatchId, item_id: businessItemId,
-              movement_type: 'RECEIPT', quantity: receivedQty, unit_cost: cost,
-              reference_type: 'finished_good_added', reference_id: created.id,
-              user_id: actorUserId, idempotency_key: `fg-movement:${scopedIdempotencyKey}`,
-            },
-          });
-        }
-
-        if (isFinishedGoodsAdjustment) {
-          if (!finishedGoodBatchId || !businessItemId) throw new ConflictException('Finished-goods batch resolution failed');
-          const reason = asString(payload.reason, '').toLowerCase();
-          const isWasteMovement = adjustmentQuantity < 0 && ['damage', 'spoilage', 'expired', 'theft', 'shrinkage', 'quality_reject'].includes(reason);
-          await tx.finishedGoodMovement.create({
-            data: {
-              shop_id: shopId, batch_id: finishedGoodBatchId, item_id: businessItemId,
-              movement_type: isWasteMovement ? 'WASTE' : 'ADJUSTMENT',
-              quantity: adjustmentQuantity, unit_cost: unitCostMoney ?? 0,
-              reference_type: 'finished_good_adjusted', reference_id: created.id,
-              user_id: actorUserId, idempotency_key: `fg-movement:${scopedIdempotencyKey}`,
-            },
-          });
-        }
-
-        // If an SKU is represented by physical finished-goods lots, POS sales
-        // must consume those lots atomically (FEFO) rather than only decrementing
-        // the aggregate projection. Items without finished-good lots continue
-        // through their existing inventory/recipe deduction path.
-        if (data.event_type === 'pos_sale' && Array.isArray(payload.stock_deductions)) {
-          const deductions = new Map<string, number>();
-          for (const raw of payload.stock_deductions as unknown[]) {
-            if (!raw || typeof raw !== 'object') continue;
-            const row = raw as Record<string, unknown>;
-            const itemId = asString(row.item_id, '').trim();
-            const qty = Number(row.quantity ?? 0);
-            if (!itemId || !Number.isFinite(qty) || qty <= 0) continue;
-            deductions.set(itemId, (deductions.get(itemId) ?? 0) + qty);
-          }
-          for (const itemId of [...deductions.keys()].sort()) {
-            const requiredQty = deductions.get(itemId)!;
-            await tx.$queryRaw`SELECT pg_advisory_xact_lock(hashtext(${shopId}), hashtext(${itemId}))`;
-            const lots = await tx.$queryRaw<Array<{ id: string; batch_number: string; qty_remaining: number; unit_cost: Prisma.Decimal }>>`
-              SELECT id, batch_number, qty_remaining, unit_cost
-              FROM "FinishedGoodBatch"
-              WHERE shop_id = ${shopId} AND item_id = ${itemId}
-              ORDER BY expiry_date ASC NULLS LAST, created_at ASC, id ASC
-              FOR UPDATE`;
-            if (lots.length === 0) continue;
-            const available = lots.reduce((sum, lot) => sum + Math.max(0, Number(lot.qty_remaining)), 0);
-            if (available + 1e-9 < requiredQty) {
-              throw new ConflictException(`Insufficient finished-goods batch stock for ${itemId}; available ${available}`);
-            }
-            let remaining = requiredQty;
-            for (const lot of lots) {
-              if (remaining <= 1e-9) break;
-              const availableLot = Math.max(0, Number(lot.qty_remaining));
-              if (availableLot <= 0) continue;
-              const consumed = Math.min(availableLot, remaining);
-              const changed = await tx.finishedGoodBatch.updateMany({
-                where: { id: lot.id, shop_id: shopId, item_id: itemId, qty_remaining: { gte: consumed } },
-                data: { qty_remaining: { decrement: consumed } },
-              });
-              if (changed.count !== 1) throw new ConflictException('Finished-goods batch changed during POS sale; retry');
-              await tx.finishedGoodMovement.create({
-                data: {
-                  shop_id: shopId, batch_id: lot.id, item_id: itemId,
-                  movement_type: 'SALE', quantity: -consumed, unit_cost: lot.unit_cost,
-                  reference_type: 'pos_sale', reference_id: created.id,
-                  user_id: actorUserId,
-                  idempotency_key: `fg-sale:${scopedIdempotencyKey}:${lot.id}`,
-                },
-              });
-              remaining -= consumed;
-            }
-            if (remaining > 1e-9) throw new ConflictException('Finished-goods batch allocation was incomplete');
-          }
-        }
-
-        if (data.related_waste_event) {
-          const related = data.related_waste_event;
-          const relatedKey = `${shopId}:${related.idempotencyKey}`;
-          const alreadyRelated = await tx.event.findUnique({ where: { idempotency_key: relatedKey } });
-          if (alreadyRelated) {
-            throw new ConflictException('Related waste event exists without a new parent event');
-          }
-          const createdWaste = await tx.event.create({
-            data: {
-              event_type: 'waste_recorded',
-              shop_id: shopId,
-              actor_user_id: actorUserId,
-              idempotency_key: relatedKey,
-              item_id: businessItemId,
-              quantity: related.quantity,
-              unit_cost: toMoneyNumber(related.unitCost),
-              total_cost: toMoneyNumber(related.totalValue),
-              waste_reason: related.wasteReason,
-              payload: { ...related.payload, shop_id: shopId } as Prisma.InputJsonValue,
-            },
-          });
-          relatedEvents.push(createdWaste);
-        }
-
-        for (const related of data.related_events ?? []) {
-          if (!related.event_type?.trim() || !related.idempotency_key?.trim()) {
-            throw new BadRequestException('Related events require event_type and idempotency_key');
-          }
-          const relatedShop = asString(related.payload?.shop_id ?? related.payload?.shopId, '').trim();
-          if (relatedShop !== shopId) throw new BadRequestException('Related event shop must match the parent event shop');
-          const relatedKey = `${shopId}:${related.idempotency_key}`;
-          const alreadyRelated = await tx.event.findUnique({ where: { idempotency_key: relatedKey } });
-          if (alreadyRelated) throw new ConflictException('Related event exists without a new parent event');
-          const relatedItem = related.item_id ? normalizeSku(related.item_id) : businessItemId;
-          if (relatedItem) await this.ensureItemExistsTx(tx, relatedItem, related.payload);
-          const relatedCreated = await tx.event.create({
-            data: {
-              event_type: related.event_type,
-              shop_id: shopId,
-              actor_user_id: actorUserId,
-              idempotency_key: relatedKey,
-              item_id: relatedItem,
-              quantity: related.quantity ?? null,
-              unit_cost: related.unit_cost == null ? null : toMoneyNumber(related.unit_cost),
-              total_cost: related.total_cost == null ? null : toMoneyNumber(related.total_cost),
-              batch_number: related.batch_number,
-              waste_reason: related.waste_reason,
-              payload: { ...related.payload, shop_id: shopId } as Prisma.InputJsonValue,
-            },
-          });
-          relatedEvents.push(relatedCreated);
-        }
-
-        if (data.source_event_update) {
-          const update = data.source_event_update;
-          if (update.shopId !== shopId || !update.eventId || !update.approvedById) {
-            throw new BadRequestException('Source event update must match the trusted shop scope');
-          }
-          const approvedById = asUuid(update.approvedById);
-          if (!approvedById) throw new BadRequestException('A valid approver identity is required');
-          const changed = await tx.event.updateMany({
-            where: { id: update.eventId, shop_id: shopId, approved_by_id: null },
-            data: {
-              approved_by_id: approvedById,
-              payload: update.payload as Prisma.InputJsonValue,
-            },
-          });
-          if (changed.count !== 1) {
-            throw new ConflictException('Source event was already decided or is outside this shop');
-          }
-        }
-
-        // Parent, related domain events, and source-event decision commit together.
+        // Event only inside TX — projections run after commit.
+        // Holding FEFO / multi-row projection work in an interactive TX
+        // exceeds Prisma's timeout on remote Postgres (Render + Supabase).
         return created;
       },
       {
@@ -505,10 +295,7 @@ export class EventStoreService {
 
       // After durable event: apply read models (can be slower; rebuild-safe)
       try {
-        await withTenantDatabaseScope(this.prisma, tenantScope, async (tx) => {
-          await this.projectionEngine.updateProjections(event as any, tx);
-          for (const related of relatedEvents) await this.projectionEngine.updateProjections(related as any, tx);
-        });
+        await this.projectionEngine.updateProjections(event as any);
       } catch (projErr: unknown) {
         const message =
           projErr instanceof Error ? projErr.message : String(projErr);
@@ -523,9 +310,9 @@ export class EventStoreService {
         err instanceof Prisma.PrismaClientKnownRequestError &&
         err.code === 'P2002'
       ) {
-        const raced = await withTenantDatabaseScope(this.prisma, tenantScope, (tx) =>
-          tx.event.findUnique({ where: { idempotency_key: scopedIdempotencyKey } }),
-        );
+        const raced = await withTenantDatabaseScope(this.prisma, tenantScope, (tx) => tx.event.findUnique({
+          where: { idempotency_key: scopedIdempotencyKey },
+        }));
         if (
           raced &&
           payloadsEqual(raced.payload, payload)
@@ -607,23 +394,22 @@ export class EventStoreService {
   async getEventsForItem(itemId: string, opts?: { take?: number }) {
     const sku = normalizeSku(itemId);
     const take = Math.min(Math.max(opts?.take ?? 200, 1), 1000);
-    return this.prisma.event.findMany({
-      where: {
-        OR: [{ item_id: sku }, { payload: { path: ['item_id'], equals: sku } }],
-      },
-      orderBy: { created_at: 'asc' },
-      take,
-    });
+    const scope = TenantScopeContext.get();
+    if (!scope) throw new BadRequestException('Trusted tenant scope is required to read events');
+    return withTenantDatabaseScope(this.prisma, scope, (tx) => tx.event.findMany({
+      where: { shop_id: scope.shopId, OR: [{ item_id: sku }, { payload: { path: ['item_id'], equals: sku } }] },
+      orderBy: { created_at: 'asc' }, take,
+    }));
   }
 
   async getLatestEventForItem(itemId: string) {
     const sku = normalizeSku(itemId);
-    return this.prisma.event.findFirst({
-      where: {
-        OR: [{ item_id: sku }, { payload: { path: ['item_id'], equals: sku } }],
-      },
+    const scope = TenantScopeContext.get();
+    if (!scope) throw new BadRequestException('Trusted tenant scope is required to read events');
+    return withTenantDatabaseScope(this.prisma, scope, (tx) => tx.event.findFirst({
+      where: { shop_id: scope.shopId, OR: [{ item_id: sku }, { payload: { path: ['item_id'], equals: sku } }] },
       orderBy: { created_at: 'desc' },
-    });
+    }));
   }
 
   async getAllEvents(params?: {
@@ -633,16 +419,12 @@ export class EventStoreService {
     eventTypes?: string[];
   }) {
     const take = Math.min(Math.max(params?.take ?? 200, 1), 1000);
-    return this.prisma.event.findMany({
-      where: {
-        ...(params?.shopId ? { shop_id: params.shopId } : {}),
-        ...(params?.eventTypes?.length
-          ? { event_type: { in: params.eventTypes } }
-          : {}),
-      },
-      orderBy: { created_at: 'asc' },
-      take,
-      skip: params?.skip ?? 0,
-    });
+    const scope = TenantScopeContext.get();
+    if (!scope) throw new BadRequestException('Trusted tenant scope is required to read events');
+    if (params?.shopId && params.shopId !== scope.shopId) throw new BadRequestException('Event query shop does not match trusted tenant scope');
+    return withTenantDatabaseScope(this.prisma, scope, (tx) => tx.event.findMany({
+      where: { shop_id: scope.shopId, ...(params?.eventTypes?.length ? { event_type: { in: params.eventTypes } } : {}) },
+      orderBy: { created_at: 'asc' }, take, skip: params?.skip ?? 0,
+    }));
   }
 }

@@ -3,18 +3,12 @@ package payments
 import (
 	"bytes"
 	"context"
-	"crypto/subtle"
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
-	"github.com/restflow/api-go/internal/tenant"
-	"github.com/restflow/api-go/internal/tenantdb"
-	"github.com/restflow/api-go/pkg/money"
 	"io"
-	"math"
+	"log/slog"
 	"net/http"
-	"net/url"
-	"strconv"
 	"strings"
 	"time"
 
@@ -22,21 +16,27 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/restflow/api-go/internal/config"
 	"github.com/restflow/api-go/internal/eventstore"
+	"github.com/restflow/api-go/internal/tenant"
 	apperrors "github.com/restflow/api-go/pkg/errors"
-	"log/slog"
+	"github.com/restflow/api-go/pkg/money"
 )
 
 type Service struct {
-	pool       *pgxpool.Pool
-	eventStore *eventstore.Store
-	cfg        *config.Config
-	log        *slog.Logger
-	httpClient *http.Client
+	pool        *pgxpool.Pool
+	controlPool *pgxpool.Pool
+	eventStore  *eventstore.Store
+	cfg         *config.Config
+	log         *slog.Logger
+	httpClient  *http.Client
 }
 
-func NewService(pool *pgxpool.Pool, es *eventstore.Store, cfg *config.Config, log *slog.Logger) *Service {
+func NewService(pool *pgxpool.Pool, es *eventstore.Store, cfg *config.Config, log *slog.Logger, controlPools ...*pgxpool.Pool) *Service {
+	controlPool := pool // compatibility for tests/development; production API always injects the separate role
+	if len(controlPools) > 0 && controlPools[0] != nil {
+		controlPool = controlPools[0]
+	}
 	return &Service{
-		pool: pool, eventStore: es, cfg: cfg, log: log,
+		pool: pool, controlPool: controlPool, eventStore: es, cfg: cfg, log: log,
 		httpClient: &http.Client{Timeout: 30 * time.Second},
 	}
 }
@@ -73,17 +73,6 @@ func (s *Service) InitiateMpesaSTK(ctx context.Context, in MpesaSTKInput) (map[s
 	}
 	if in.ShopID == "" {
 		return nil, apperrors.Forbidden("shop identity required for M-Pesa initiation")
-	}
-	tc, err := tenant.Require(ctx)
-	if err != nil || tc.LegacyShopID != in.ShopID {
-		return nil, apperrors.Forbidden("payment shop does not match authenticated tenant scope")
-	}
-	orderTotal, err := s.requireOrderInShop(ctx, in.ShopID, in.OrderID)
-	if err != nil {
-		return nil, err
-	}
-	if math.Abs(in.Amount-orderTotal) > 0.01 || math.Abs(orderTotal-math.Round(orderTotal)) > 0.01 {
-		return nil, apperrors.BadRequest("M-Pesa amount must match the server order total in whole KES")
 	}
 
 	token, err := s.mpesaToken(ctx)
@@ -183,11 +172,30 @@ func (s *Service) mpesaToken(ctx context.Context) (string, error) {
 	return out.AccessToken, nil
 }
 
+// resolveWebhookTenantContext binds a provider callback to an active shop and
+// an existing active membership. The shop ID is obtained from the stored payment
+// initiation, never from callback-supplied metadata.
+func (s *Service) resolveWebhookTenantContext(ctx context.Context, legacyShopID string) (context.Context, error) {
+	var tc tenant.Context
+	err := s.controlPool.QueryRow(ctx, `
+		SELECT internal_shop_id, legacy_shop_id, tenant_id, tenant_status,
+		       membership_id, user_id, membership_role
+		FROM public.resolve_payment_callback_tenant($1)`, legacyShopID).Scan(
+		&tc.ShopID, &tc.LegacyShopID, &tc.TenantID, &tc.TenantStatus,
+		&tc.MembershipID, &tc.UserID, &tc.Role,
+	)
+	if err != nil {
+		return nil, fmt.Errorf("resolve active payment webhook tenant scope: %w", err)
+	}
+	tc.IsActive = true
+	return tenant.WithContext(ctx, &tc), nil
+}
+
 // HandleMpesaCallback processes STK callback with secret + checkout→shop binding.
 func (s *Service) HandleMpesaCallback(ctx context.Context, rawBody []byte, callbackSecretHeader string) (map[string]interface{}, error) {
 	// Production fail-closed: require shared secret when configured
 	if s.cfg.MPesa.CallbackSecret != "" {
-		if callbackSecretHeader == "" || subtle.ConstantTimeCompare([]byte(callbackSecretHeader), []byte(s.cfg.MPesa.CallbackSecret)) != 1 {
+		if callbackSecretHeader == "" || callbackSecretHeader != s.cfg.MPesa.CallbackSecret {
 			return nil, apperrors.Unauthorized("Invalid M-Pesa callback secret")
 		}
 	} else if s.cfg.IsProduction() {
@@ -217,134 +225,96 @@ func (s *Service) HandleMpesaCallback(ctx context.Context, rawBody []byte, callb
 	}
 
 	// Resolve shop/order from STK initiation event — never hardcode shop_id=1
-	shopID, orderID, amount, expectedPhone, err := s.lookupCheckout(ctx, checkoutID)
+	shopID, orderID, expectedAmount, err := s.lookupCheckout(ctx, checkoutID)
 	if err != nil {
 		return nil, err
 	}
-	// Provider callbacks have no user membership. Resolve a narrowly scoped
-	// system context from the persisted checkout's shop before appending.
-	tc, err := tenant.NewResolver(s.pool).ResolveSystemShop(ctx, shopID)
-	if err != nil {
-		return nil, apperrors.NotFound("Checkout belongs to an inactive or unknown shop")
-	}
-	ctx = tenant.WithContext(ctx, tc)
-	receipt, callbackAmount, phone := mpesaCallbackDetails(body)
+	callbackAmount, hasAmount, receipt := parseMpesaCallbackPayment(body)
 	if resultCode == 0 {
-		if callbackAmount <= 0 || amount <= 0 || money.FromFloat(callbackAmount).String() != money.FromFloat(amount).String() {
-			return nil, apperrors.Conflict("M-Pesa callback amount does not match the initiated payment")
+		if !hasAmount || receipt == "" {
+			return nil, apperrors.BadRequest("successful M-Pesa callback must include amount and receipt")
 		}
-		if receipt == "" {
-			return nil, apperrors.BadRequest("Successful M-Pesa callback is missing receipt number")
+		if expectedAmount <= 0 || absFloat(callbackAmount-expectedAmount) > 0.05 {
+			return nil, apperrors.BadRequest("M-Pesa callback amount does not match initiated payment")
 		}
-		if phone == "" || expectedPhone == "" || normalizePhone(phone) != normalizePhone(expectedPhone) {
-			return nil, apperrors.Conflict("M-Pesa callback phone does not match the initiated payment")
-		}
-		phone = normalizePhone(phone)
-		var reused bool
-		if err := tenantdb.QueryRow(ctx, s.pool, `SELECT EXISTS (SELECT 1 FROM "Event" WHERE shop_id = $5 AND event_type IN ($1, $2) AND payload->>'mpesa_receipt_number' = $3 AND COALESCE(payload->>'checkout_request_id','') <> $4)`, eventstore.EventMpesaCallbackProcessed, eventstore.EventOrderPaymentUpdated, receipt, checkoutID, shopID).Scan(&reused); err != nil {
-			return nil, apperrors.Internal("Unable to verify M-Pesa receipt uniqueness")
-		}
-		if reused {
-			return nil, apperrors.Conflict("M-Pesa receipt has already been applied to another shop")
-		}
+	}
+	shopCtx, err := s.resolveWebhookTenantContext(ctx, shopID)
+	if err != nil {
+		return nil, apperrors.Forbidden("payment callback tenant scope could not be verified")
 	}
 
 	idemKey := "mpesa-cb-" + checkoutID
 	payload := map[string]interface{}{
 		"callback": body, "checkout_request_id": checkoutID,
-		"shop_id": shopID, "order_id": orderID, "amount": amount,
-		"result_code": resultCode, "mpesa_receipt_number": receipt,
-		"callback_amount": callbackAmount, "phone_number": phone,
+		"shop_id": shopID, "order_id": orderID, "amount": expectedAmount,
+		"callback_amount": callbackAmount, "mpesa_receipt": receipt,
+		"result_code": resultCode,
 	}
-	appendInput := eventstore.AppendInput{
-		EventType:      eventstore.EventMpesaCallbackProcessed,
-		IdempotencyKey: idemKey,
-		Payload:        payload,
-	}
-	// Receipt acknowledgement and order payment state are one atomic event-store
-	// operation. A projection failure or duplicate-key conflict rolls both back.
-	if resultCode == 0 && orderID != "" {
-		appendInput.RelatedEvents = []eventstore.RelatedEventInput{{
-			EventType:      eventstore.EventOrderPaymentUpdated,
-			IdempotencyKey: "mpesa-paid-" + checkoutID,
-			Payload: map[string]interface{}{
-				"order_id": orderID, "shop_id": shopID, "payment_status": "paid",
-				"payment_method": "mpesa", "checkout_request_id": checkoutID, "amount": amount,
-				"mpesa_receipt_number": receipt, "phone_number": phone,
-			},
-		}}
-	}
-	event, err := s.eventStore.Append(ctx, appendInput)
+	event, err := s.eventStore.Append(shopCtx, eventstore.AppendInput{
+		EventType: eventstore.EventMpesaCallbackProcessed, IdempotencyKey: idemKey, Payload: payload,
+	})
 	if err != nil {
 		return nil, err
+	}
+
+	// On success, record payment update event bound to order/shop. Never
+	// acknowledge a successful callback if the payment-state event failed.
+	if resultCode == 0 && orderID != "" {
+		payKey := "mpesa-paid-" + checkoutID
+		if _, err := s.eventStore.Append(shopCtx, eventstore.AppendInput{
+			EventType: eventstore.EventOrderPaymentUpdated, IdempotencyKey: payKey,
+			Payload: map[string]interface{}{
+				"order_id": orderID, "shop_id": shopID, "payment_status": "paid",
+				"payment_method": "mpesa", "checkout_request_id": checkoutID, "amount": expectedAmount,
+			},
+		}); err != nil {
+			return nil, fmt.Errorf("record M-Pesa order payment state: %w", err)
+		}
 	}
 
 	return map[string]interface{}{"ResultCode": 0, "ResultDesc": "Accepted", "eventId": event.ID}, nil
 }
 
-// mpesaCallbackDetails extracts the provider's structured result metadata.
-// Missing values are tolerated for failed callbacks but are mandatory on success.
-func mpesaCallbackDetails(body map[string]interface{}) (receipt string, amount float64, phone string) {
-	stk, _ := body["Body"].(map[string]interface{})
-	cb, _ := stk["stkCallback"].(map[string]interface{})
-	metadata, _ := cb["CallbackMetadata"].(map[string]interface{})
+func absFloat(v float64) float64 {
+	if v < 0 {
+		return -v
+	}
+	return v
+}
+
+func parseMpesaCallbackPayment(body map[string]interface{}) (amount float64, hasAmount bool, receipt string) {
+	bodyNode, _ := body["Body"].(map[string]interface{})
+	callback, _ := bodyNode["stkCallback"].(map[string]interface{})
+	metadata, _ := callback["CallbackMetadata"].(map[string]interface{})
 	items, _ := metadata["Item"].([]interface{})
 	for _, raw := range items {
 		item, _ := raw.(map[string]interface{})
-		if item == nil {
-			continue
-		}
 		name, _ := item["Name"].(string)
-		switch strings.ToLower(name) {
-		case "amount":
+		switch name {
+		case "Amount":
 			switch v := item["Value"].(type) {
 			case float64:
-				amount = v
+				amount, hasAmount = v, true
 			case int:
-				amount = float64(v)
+				amount, hasAmount = float64(v), true
 			}
-		case "mpesareceiptnumber":
+		case "MpesaReceiptNumber":
 			receipt, _ = item["Value"].(string)
-		case "phonenumber":
-			switch v := item["Value"].(type) {
-			case string:
-				phone = v
-			case float64:
-				phone = fmt.Sprintf("%.0f", v)
-			}
 		}
 	}
-	return
-}
-
-func (s *Service) requireOrderInShop(ctx context.Context, shopID, orderID string) (float64, error) {
-	var total float64
-	err := tenantdb.QueryRow(ctx, s.pool, `SELECT NULLIF(payload->>'total_amount','')::float8 FROM "Event" WHERE shop_id = $1 AND event_type = $2 AND payload->>'order_id' = $3 ORDER BY created_at DESC LIMIT 1`, shopID, eventstore.EventPosSale, orderID).Scan(&total)
-	if err != nil {
-		return 0, apperrors.NotFound("Order not found in the selected shop")
-	}
-	if total <= 0 || math.IsNaN(total) || math.IsInf(total, 0) {
-		return 0, apperrors.BadRequest("Order has no verifiable server total")
-	}
-	return total, nil
+	return amount, hasAmount, receipt
 }
 
 // lookupCheckout finds STK initiation event by checkout_request_id.
-func (s *Service) lookupCheckout(ctx context.Context, checkoutID string) (shopID, orderID string, amount float64, phone string, err error) {
-	const q = `
-		SELECT payload FROM "Event"
-		WHERE event_type = $1
-		  AND (payload->>'checkout_request_id' = $2 OR payload->>'CheckoutRequestID' = $2)
-		ORDER BY created_at DESC LIMIT 1`
+func (s *Service) lookupCheckout(ctx context.Context, checkoutID string) (shopID, orderID string, amount float64, err error) {
+	const q = `SELECT event_payload FROM public.find_mpesa_stk_initiation($1)`
 	var raw []byte
-	e := s.pool.QueryRow(ctx, q, eventstore.EventMpesaStkInitiated, checkoutID).Scan(&raw)
+	e := s.controlPool.QueryRow(ctx, q, checkoutID).Scan(&raw)
 	if e != nil {
-		return "", "", 0, "", apperrors.NotFound("Unknown CheckoutRequestID")
+		return "", "", 0, apperrors.NotFound("Unknown CheckoutRequestID")
 	}
 	var p map[string]interface{}
-	if err := json.Unmarshal(raw, &p); err != nil {
-		return "", "", 0, "", apperrors.Internal("Stored M-Pesa initiation record is invalid")
-	}
+	_ = json.Unmarshal(raw, &p)
 	shopID, _ = p["shop_id"].(string)
 	if shopID == "" {
 		shopID, _ = p["shopId"].(string)
@@ -353,15 +323,14 @@ func (s *Service) lookupCheckout(ctx context.Context, checkoutID string) (shopID
 	if orderID == "" {
 		orderID, _ = p["orderId"].(string)
 	}
-	phone, _ = p["phone"].(string)
 	switch v := p["amount"].(type) {
 	case float64:
 		amount = v
 	}
-	if shopID == "" || orderID == "" || amount <= 0 || phone == "" {
-		return "", "", 0, "", apperrors.BadRequest("STK record is missing required payment metadata")
+	if shopID == "" {
+		return "", "", 0, apperrors.BadRequest("STK record missing shop_id")
 	}
-	return shopID, orderID, amount, phone, nil
+	return shopID, orderID, amount, nil
 }
 
 // HandleStripeWebhook verifies signature and binds shop from payment metadata / prior intent.
@@ -369,6 +338,7 @@ func (s *Service) HandleStripeWebhook(ctx context.Context, rawBody []byte, sigHe
 	if err := VerifyStripeSignature(rawBody, sigHeader, s.cfg.Stripe.WebhookSecret, 5*time.Minute); err != nil {
 		return err
 	}
+
 	var evt map[string]interface{}
 	if err := json.Unmarshal(rawBody, &evt); err != nil {
 		return apperrors.BadRequest("invalid webhook body")
@@ -382,72 +352,31 @@ func (s *Service) HandleStripeWebhook(ctx context.Context, rawBody []byte, sigHe
 		return nil
 	}
 
-	data, _ := evt["data"].(map[string]interface{})
-	obj, _ := data["object"].(map[string]interface{})
-	if obj == nil {
-		return apperrors.BadRequest("Stripe PaymentIntent object required")
+	shopID, orderID := extractStripeShopOrder(evt)
+	if shopID == "" {
+		// Try lookup prior stripe event with same payment_intent
+		shopID, orderID = s.lookupStripeMeta(ctx, evt)
 	}
-	intentID, _ := obj["id"].(string)
-	if intentID == "" {
-		return apperrors.BadRequest("Stripe PaymentIntent id required")
+	if shopID == "" {
+		return apperrors.BadRequest("unable to resolve shop for Stripe event — set metadata.shop_id on PaymentIntent")
 	}
-	metadataShop, metadataOrder := extractStripeShopOrder(evt)
-	stored, err := s.lookupStripeIntent(ctx, intentID)
+	shopCtx, err := s.resolveWebhookTenantContext(ctx, shopID)
 	if err != nil {
-		return apperrors.NotFound("Stripe PaymentIntent has no matching internal initiation record")
+		return apperrors.Forbidden("Stripe webhook tenant scope could not be verified")
 	}
-	shopID, orderID := stored.ShopID, stored.OrderID
-	if metadataShop != "" && metadataShop != shopID {
-		return apperrors.Conflict("Stripe metadata shop does not match the persisted payment intent")
-	}
-	if metadataOrder != "" && metadataOrder != orderID {
-		return apperrors.Conflict("Stripe metadata order does not match the persisted payment intent")
-	}
-	tc, err := tenant.NewResolver(s.pool).ResolveSystemShop(ctx, shopID)
-	if err != nil {
-		return apperrors.NotFound("Stripe payment belongs to an inactive or unknown shop")
-	}
-	ctx = tenant.WithContext(ctx, tc)
 
-	providerSucceeded := evtType == "payment_intent.succeeded"
-	actualMinor := numericValue(obj["amount"])
-	if providerSucceeded {
-		actualMinor = numericValue(obj["amount_received"])
-	}
-	actualCurrency, _ := obj["currency"].(string)
-	expectedMinor := stored.Amount
-	if !strings.EqualFold(stored.Currency, "jpy") {
-		expectedMinor *= 100
-	}
-	verificationError := ""
-	if providerSucceeded && math.Abs(actualMinor-expectedMinor) > 0.5 {
-		verificationError = "amount_mismatch"
-	}
-	if providerSucceeded && (stored.Currency == "" || !strings.EqualFold(stored.Currency, actualCurrency)) {
-		verificationError = "currency_mismatch"
-	}
-	if metadataOrder != orderID {
-		verificationError = "order_mismatch"
-	}
-	if metadataShop != shopID {
-		verificationError = "shop_mismatch"
-	}
-	succeeded := providerSucceeded && verificationError == ""
-	eventType := eventstore.EventStripePaymentFailed
-	if succeeded {
+	eventType := eventstore.EventStripePaymentIntentCreated
+	switch evtType {
+	case "payment_intent.succeeded":
 		eventType = eventstore.EventStripePaymentSucceeded
-	} else if providerSucceeded {
-		eventType = eventstore.EventStripePaymentVerificationFailed
+	case "payment_intent.payment_failed":
+		eventType = eventstore.EventStripePaymentFailed
 	}
-	_, err = s.eventStore.Append(ctx, eventstore.AppendInput{
+
+	_, err := s.eventStore.Append(shopCtx, eventstore.AppendInput{
 		EventType: eventType, IdempotencyKey: "stripe-" + id,
 		Payload: map[string]interface{}{
-			"stripe_event": evt, "shop_id": shopID, "order_id": orderID,
-			"stripe_event_id": id, "payment_intent_id": intentID, "type": evtType,
-			"expected_amount": stored.Amount, "actual_amount_minor": actualMinor,
-			"expected_currency": stored.Currency, "actual_currency": actualCurrency,
-			"payment_status":     map[bool]string{true: "paid", false: "failed"}[succeeded],
-			"verification_error": verificationError,
+			"stripe_event": evt, "shop_id": shopID, "order_id": orderID, "stripe_event_id": id, "type": evtType,
 		},
 	})
 	return err
@@ -476,53 +405,9 @@ func extractStripeShopOrder(evt map[string]interface{}) (shopID, orderID string)
 	return shopID, orderID
 }
 
-func stripeMinorUnits(amount float64, currency string) (int64, error) {
-	if amount <= 0 || math.IsNaN(amount) || math.IsInf(amount, 0) {
-		return 0, apperrors.BadRequest("positive finite payment amount required")
-	}
-	if strings.EqualFold(currency, "jpy") {
-		return int64(math.Round(amount)), nil
-	}
-	return int64(math.Round(amount * 100)), nil
-}
-
-type stripeIntentRecord struct {
-	ShopID, OrderID, Currency string
-	Amount                    float64
-}
-
-func (s *Service) lookupStripeIntent(ctx context.Context, intentID string) (*stripeIntentRecord, error) {
-	const q = `SELECT payload FROM "Event" WHERE event_type = $1 AND payload->>'payment_intent_id' = $2 ORDER BY created_at DESC LIMIT 1`
-	var raw []byte
-	if err := s.pool.QueryRow(ctx, q, eventstore.EventStripePaymentIntentCreated, intentID).Scan(&raw); err != nil {
-		return nil, err
-	}
-	var payload map[string]interface{}
-	if err := json.Unmarshal(raw, &payload); err != nil {
-		return nil, err
-	}
-	record := &stripeIntentRecord{}
-	record.ShopID, _ = payload["shop_id"].(string)
-	record.OrderID, _ = payload["order_id"].(string)
-	record.Currency, _ = payload["currency"].(string)
-	record.Amount = numericValue(payload["amount"])
-	if record.ShopID == "" || record.OrderID == "" || record.Amount <= 0 || record.Currency == "" {
-		return nil, fmt.Errorf("persisted Stripe intent metadata is incomplete")
-	}
-	return record, nil
-}
-
-func numericValue(value interface{}) float64 {
-	switch v := value.(type) {
-	case float64:
-		return v
-	case int:
-		return float64(v)
-	case int64:
-		return float64(v)
-	default:
-		return 0
-	}
+func (s *Service) lookupStripeMeta(ctx context.Context, evt map[string]interface{}) (string, string) {
+	// Best-effort: no hardcode to shop 1
+	return "", ""
 }
 
 // CreateStripePaymentIntent mirrors Nest payment.service createStripePaymentIntent.
@@ -535,44 +420,19 @@ func (s *Service) CreateStripePaymentIntent(ctx context.Context, orderID string,
 		currency = "kes"
 	}
 	currency = strings.ToLower(currency)
-	if amount <= 0 || math.IsNaN(amount) || math.IsInf(amount, 0) {
-		return nil, apperrors.BadRequest("positive finite payment amount required")
-	}
-	tc, err := tenant.Require(ctx)
-	if err != nil || tc.LegacyShopID != shopID {
-		return nil, apperrors.Forbidden("payment shop does not match authenticated tenant scope")
-	}
-	if err := s.requireOrderInShop(ctx, shopID, orderID); err != nil {
-		return nil, err
-	}
-	if currency == "jpy" {
-		amount = math.Round(amount)
-	} else {
-		amount = money.FromFloat(amount).AsTotal().Float64()
-	}
-	orderTotal, err := s.requireOrderInShop(ctx, shopID, orderID)
-	if err != nil {
-		return nil, err
-	}
-	if math.Abs(amount-orderTotal) > 0.01 {
-		return nil, apperrors.BadRequest("Stripe amount must match the server-calculated order total")
-	}
-	amountMinor, err := stripeMinorUnits(amount, currency)
-	if err != nil {
-		return nil, err
+	amountMinor := int64(amount)
+	if currency != "kes" && currency != "jpy" {
+		amountMinor = int64(amount*100 + 0.5)
 	}
 	secret := s.cfg.Stripe.SecretKey
 	idem := "stripe-pi-" + orderID
 
 	var clientSecret, intentID string
 	if secret != "" {
-		values := url.Values{}
-		values.Set("amount", strconv.FormatInt(amountMinor, 10))
-		values.Set("currency", currency)
-		values.Set("metadata[order_id]", orderID)
-		values.Set("metadata[shop_id]", shopID)
-		values.Set("automatic_payment_methods[enabled]", "true")
-		form := strings.NewReader(values.Encode())
+		form := strings.NewReader(fmt.Sprintf(
+			"amount=%d&currency=%s&metadata[order_id]=%s&metadata[shop_id]=%s&automatic_payment_methods[enabled]=true",
+			amountMinor, currency, orderID, shopID,
+		))
 		req, err := http.NewRequestWithContext(ctx, http.MethodPost, "https://api.stripe.com/v1/payment_intents", form)
 		if err != nil {
 			return nil, err
@@ -580,7 +440,7 @@ func (s *Service) CreateStripePaymentIntent(ctx context.Context, orderID string,
 		req.SetBasicAuth(secret, "")
 		req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 		req.Header.Set("Idempotency-Key", idem)
-		resp, err := s.httpClient.Do(req)
+		resp, err := http.DefaultClient.Do(req)
 		if err != nil {
 			return nil, apperrors.Internal("stripe request failed")
 		}
@@ -600,9 +460,6 @@ func (s *Service) CreateStripePaymentIntent(ctx context.Context, orderID string,
 		intentID, _ = parsed["id"].(string)
 		clientSecret, _ = parsed["client_secret"].(string)
 	} else {
-		if s.cfg.IsProduction() {
-			return nil, apperrors.Internal("Stripe secret key is required in production")
-		}
 		intentID = "pi_dev_" + uuid.New().String()
 		clientSecret = intentID + "_secret_dev"
 	}

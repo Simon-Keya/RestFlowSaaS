@@ -4,30 +4,24 @@ import {
   Injectable,
   NotFoundException,
 } from '@nestjs/common';
-import { PrismaService } from '../../../prisma/prisma.service';
+import { ControlPrismaService } from '../../../prisma/control-prisma.service';
 import { randomUUID } from 'crypto';
 
 const ADMIN_ROLES = new Set(['OWNER', 'ADMIN']);
 
 @Injectable()
 export class OrgService {
-  constructor(private readonly prisma: PrismaService) {}
+  constructor(
+    private readonly controlPrisma: ControlPrismaService,
+  ) {}
 
   private async requireMembership(userId: string, tenantId: string) {
     if (!tenantId?.trim()) throw new ForbiddenException('Active tenant selection required');
-    const rows = await this.prisma.$queryRaw<
-      Array<{ membership_id: string; tenant_id: string; role: string; tenant_name: string; tenant_status: string }>
-    >`
-      SELECT m.id AS membership_id, m.tenant_id, m.role::text AS role,
-             t.name AS tenant_name, t.status::text AS tenant_status
-      FROM memberships m
-      JOIN tenants t ON t.id = m.tenant_id
-      WHERE m.user_id = ${userId} AND m.tenant_id = ${tenantId}
-        AND m.is_active = true AND t.status = 'ACTIVE'
-      LIMIT 1
-    `;
+    const rows = await this.controlPrisma.$queryRaw<
+      Array<{ membership_id: string; tenant_id: string; membership_role: string; tenant_name: string; tenant_status: string }>
+    >`SELECT * FROM public.resolve_org_membership(${userId}, ${tenantId})`;
     if (!rows[0]) throw new ForbiddenException('No active tenant membership');
-    return rows[0];
+    return { ...rows[0], role: rows[0].membership_role };
   }
 
   private assertAdmin(role: string) {
@@ -48,22 +42,24 @@ export class OrgService {
     const m = await this.requireMembership(userId, tenantId);
     this.assertAdmin(m.role);
     if (!body.name?.trim()) throw new BadRequestException('name required');
-    await this.prisma.$executeRaw`
-      UPDATE tenants SET name = ${body.name.trim()}, updated_at = NOW()
-      WHERE id = ${m.tenant_id}
-    `;
-    return this.getCurrentTenant(userId, tenantId);
+    const rows = await this.controlPrisma.$queryRaw<
+      Array<{ tenant_id: string; tenant_name: string; tenant_status: string; membership_role: string }>
+    >`SELECT * FROM public.update_org_tenant_name(${userId}, ${m.tenant_id}, ${body.name.trim()})`;
+    const updated = rows[0];
+    if (!updated) throw new ForbiddenException('Tenant update was not authorized');
+    return {
+      id: updated.tenant_id,
+      name: updated.tenant_name,
+      status: updated.tenant_status,
+      membershipRole: updated.membership_role,
+    };
   }
 
   async listShops(userId: string, tenantId: string) {
     const m = await this.requireMembership(userId, tenantId);
-    const shops = await this.prisma.$queryRaw<
+    const shops = await this.controlPrisma.$queryRaw<
       Array<{ id: string; legacy_shop_id: string; name: string; is_active: boolean; code: string | null }>
-    >`
-      SELECT id, legacy_shop_id, name, is_active, code
-      FROM shops WHERE tenant_id = ${m.tenant_id}
-      ORDER BY legacy_shop_id
-    `;
+    >`SELECT * FROM public.list_org_shops(${userId}, ${m.tenant_id})`;
     return { tenantId: m.tenant_id, shops };
   }
 
@@ -72,23 +68,15 @@ export class OrgService {
     const m = await this.requireMembership(userId, tenantId);
     this.assertAdmin(m.role);
     if (!body.name?.trim()) throw new BadRequestException('name required');
-    const legacy = randomUUID();
-    const id = randomUUID();
-    await this.prisma.$executeRaw`
-      INSERT INTO shops (id, tenant_id, legacy_shop_id, name, code, is_active, created_at, updated_at)
-      VALUES (${id}, ${m.tenant_id}, ${legacy}, ${body.name.trim()}, ${body.code ?? null}, true, NOW(), NOW())
-    `;
-    // Grant all OWNER/ADMIN memberships on this tenant access to the new shop
-    await this.prisma.$executeRaw`
-      INSERT INTO membership_shops (id, membership_id, shop_id, created_at)
-      SELECT gen_random_uuid()::text, m.id, ${id}, NOW()
-      FROM memberships m
-      WHERE m.tenant_id = ${m.tenant_id}
-        AND m.is_active = true
-        AND m.role::text IN ('OWNER', 'ADMIN')
-      ON CONFLICT DO NOTHING
-    `;
-    return { id, tenantId: m.tenant_id, legacyShopId: legacy, name: body.name.trim(), isActive: true };
+    const rows = await this.controlPrisma.$queryRaw<
+      Array<{ id: string; tenant_id: string; legacy_shop_id: string; name: string; is_active: boolean }>
+    >`SELECT * FROM public.create_org_shop(
+      ${userId}, ${m.tenant_id}, ${randomUUID()}, ${randomUUID()},
+      ${body.name.trim()}, ${body.code ?? null}
+    )`;
+    const row = rows[0];
+    if (!row) throw new Error('Shop creation returned no row');
+    return { id: row.id, tenantId: row.tenant_id, legacyShopId: row.legacy_shop_id, name: row.name, isActive: row.is_active };
   }
 
   async updateShop(
@@ -99,23 +87,14 @@ export class OrgService {
   ) {
     const m = await this.requireMembership(userId, tenantId);
     this.assertAdmin(m.role);
-    const existing = await this.prisma.$queryRaw<Array<{ id: string }>>`
-      SELECT id FROM shops WHERE id = ${shopId} AND tenant_id = ${m.tenant_id} LIMIT 1
-    `;
-    if (!existing[0]) throw new NotFoundException('Shop not found');
-    if (body.name?.trim()) {
-      await this.prisma.$executeRaw`
-        UPDATE shops SET name = ${body.name.trim()}, updated_at = NOW() WHERE id = ${shopId}
-      `;
-    }
-    if (typeof body.isActive === 'boolean') {
-      await this.prisma.$executeRaw`
-        UPDATE shops SET is_active = ${body.isActive}, updated_at = NOW() WHERE id = ${shopId}
-      `;
-    }
-    const [row] = await this.prisma.$queryRaw<
+    const rows = await this.controlPrisma.$queryRaw<
       Array<{ id: string; legacy_shop_id: string; name: string; is_active: boolean }>
-    >`SELECT id, legacy_shop_id, name, is_active FROM shops WHERE id = ${shopId}`;
+    >`SELECT * FROM public.update_org_shop(
+      ${userId}, ${m.tenant_id}, ${shopId}, ${body.name?.trim() || null},
+      ${typeof body.isActive === 'boolean' ? body.isActive : null}
+    )`;
+    const row = rows[0];
+    if (!row) throw new NotFoundException('Shop not found');
     return row;
   }
 }

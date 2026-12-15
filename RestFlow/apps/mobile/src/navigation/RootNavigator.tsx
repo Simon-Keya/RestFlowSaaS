@@ -26,7 +26,6 @@ import RecordWasteScreen from '../screens/waste/RecordWasteScreen';
 import ClosingStockScreen from '../screens/kitchen/ClosingStockScreen';
 import NotificationSettings from '../screens/notifications/NotificationSettings';
 import ProfileScreen from '../screens/profile/ProfileScreen';
-import OfflineSyncScreen from '../screens/profile/OfflineSyncScreen';
 import LogoutButton from '../components/common/LogoutButton';
 
 const Stack = createNativeStackNavigator<RootStackParamList>();
@@ -164,11 +163,6 @@ export default function RootNavigator() {
         name="Profile"
         component={ProfileScreen}
         options={{ title: 'My Profile' }}
-      />
-      <Stack.Screen
-        name="OfflineSync"
-        component={OfflineSyncScreen}
-        options={{ title: 'Offline Sync' }}
       />
     </Stack.Navigator>
   );

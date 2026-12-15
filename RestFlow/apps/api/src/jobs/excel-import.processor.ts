@@ -4,31 +4,19 @@ import { BadRequestException, Injectable, Logger } from '@nestjs/common';
 import type { Job } from 'bull';
 import * as ExcelJS from 'exceljs';
 import { EventStoreService } from '../core/event-store.service';
-import { PrismaService } from '../../prisma/prisma.service';
 
 @Processor('excel-import')
 @Injectable()
 export class ExcelImportProcessor {
   private readonly logger = new Logger(ExcelImportProcessor.name);
 
-  constructor(private readonly eventStore: EventStoreService, private readonly prisma: PrismaService) {}
+  constructor(private readonly eventStore: EventStoreService) {}
 
   @Process('import-raos-excel')
   async handleExcelImport(job: Job<{ filePath: string; shopId: string }>) {
     const { filePath } = job.data;
     const shopId = job.data.shopId?.trim();
     if (!shopId) throw new BadRequestException('Excel import job requires an explicit shopId');
-    // Resolve the durable shop reference server-side. Queue payloads never
-    // provide tenant UUID, internal shop UUID, or a membership grant.
-    const shop = await this.prisma.shop.findFirst({
-      where: { legacy_shop_id: shopId, is_active: true, tenant: { is: { status: 'ACTIVE' } } },
-      select: { id: true, tenant_id: true, legacy_shop_id: true },
-    });
-    if (!shop) throw new BadRequestException('Excel import requires an active shop in an active tenant');
-    const tenantScope = {
-      userId: 'system:excel-import', tenantId: shop.tenant_id, shopId: shop.legacy_shop_id,
-      internalShopId: shop.id, membershipId: `system:excel-import:${shop.id}`, role: 'SYSTEM',
-    };
     this.logger.log(`Excel import: ${filePath}`);
 
     const workbook = new ExcelJS.Workbook();
@@ -63,7 +51,6 @@ export class ExcelImportProcessor {
 
       await this.eventStore.appendEvent({
         event_type: 'received',
-        tenant_scope: tenantScope,
         actor_user_id: 'system-import',
         idempotency_key: idempotencyKey,
         batch_number: `IMPORT-ROW-${rowNumber}`,

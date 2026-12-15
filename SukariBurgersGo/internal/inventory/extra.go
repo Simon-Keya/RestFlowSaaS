@@ -3,7 +3,6 @@ package inventory
 import (
 	"context"
 	"github.com/restflow/api-go/internal/tenant"
-	"github.com/restflow/api-go/internal/tenantdb"
 	"time"
 
 	"github.com/restflow/api-go/pkg/money"
@@ -102,7 +101,7 @@ func (s *Service) Batches(ctx context.Context, shopID, itemID string) ([]map[str
 	if err != nil {
 		return nil, err
 	}
-	rows, err := tenantdb.Query(ctx, s.pool, `
+	rows, err := s.pool.Query(ctx, `
 		SELECT batch_number, item_id, qty_remaining, unit_cost::text,
 		       expiry_date, received_at, supplier_id
 		FROM "InventoryBatch"
@@ -152,7 +151,7 @@ func (s *Service) Batches(ctx context.Context, shopID, itemID string) ([]map[str
 }
 
 func (s *Service) batchesFromEvents(ctx context.Context, shopID, itemID string) ([]map[string]interface{}, error) {
-	rows, err := tenantdb.Query(ctx, s.pool, `
+	rows, err := s.pool.Query(ctx, `
 		SELECT COALESCE(batch_number,''), expiry_date, COALESCE(quantity,0), created_at, event_type,
 		       COALESCE(payload::text, '{}')
 		FROM "Event"

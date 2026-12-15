@@ -2,8 +2,8 @@ package fefo
 
 import (
 	"context"
+	"errors"
 	"fmt"
-	"strings"
 	"time"
 
 	"github.com/google/uuid"
@@ -20,25 +20,14 @@ type ConsumeResult struct {
 	Value       float64
 }
 
-func tableMissing(err error) bool {
-	if err == nil {
-		return false
-	}
-	s := err.Error()
-	return strings.Contains(s, "does not exist") || strings.Contains(s, "42P01")
-}
-
 // ConsumeStock deducts qty from InventoryBatch FEFO (earliest expiry first, nulls last).
-// If InventoryBatch relation is missing, returns zero consume (projection still deducts).
+// Missing physical batch storage is an error; projection-only deductions are forbidden.
 func ConsumeStock(ctx context.Context, tx pgx.Tx, shopID, itemID string, qty float64) (*ConsumeResult, error) {
 	if qty <= 0 || itemID == "" {
 		return &ConsumeResult{ItemID: itemID, ShopID: shopID}, nil
 	}
 	need := qty
 	if err := seedSyntheticLotIfNeeded(ctx, tx, shopID, itemID); err != nil {
-		if tableMissing(err) {
-			return &ConsumeResult{ItemID: itemID, ShopID: shopID}, nil
-		}
 		return nil, err
 	}
 
@@ -49,9 +38,6 @@ func ConsumeStock(ctx context.Context, tx pgx.Tx, shopID, itemID string, qty flo
 		ORDER BY expiry_date ASC NULLS LAST, received_at ASC NULLS LAST, created_at ASC
 		FOR UPDATE`, shopID, itemID)
 	if err != nil {
-		if tableMissing(err) {
-			return &ConsumeResult{ItemID: itemID, ShopID: shopID}, nil
-		}
 		return nil, fmt.Errorf("fefo list batches: %w", err)
 	}
 	type lot struct {
@@ -95,20 +81,27 @@ func ConsumeStock(ctx context.Context, tx pgx.Tx, shopID, itemID string, qty flo
 		if take <= 0 {
 			continue
 		}
-		_, err := tx.Exec(ctx, `
+		tag, err := tx.Exec(ctx, `
 			UPDATE "InventoryBatch"
 			SET qty_remaining = qty_remaining - $1, updated_at = $2
 			WHERE id = $3 AND qty_remaining >= $1`,
 			take, time.Now().UTC(), l.id)
 		if err != nil {
-			if tableMissing(err) {
-				break
-			}
 			return nil, fmt.Errorf("fefo update batch: %w", err)
+		}
+		if tag.RowsAffected() != 1 {
+			return nil, fmt.Errorf("physical batch %s changed while locked", l.id)
 		}
 		need -= take
 		consumed += take
 		value = value.Add(l.cost.MulQty(take))
+	}
+
+	// A physical lot ledger must cover the complete requested outflow. Returning
+	// a partial consume would let InventoryProjection move while batches remain
+	// overstated; callers execute this inside the same transaction and roll back.
+	if need > 0.0000001 {
+		return nil, fmt.Errorf("insufficient physical batch quantity for %s: requested %.6f, available %.6f", itemID, qty, consumed)
 	}
 
 	wac := 0.0
@@ -138,14 +131,14 @@ func ConsumeStock(ctx context.Context, tx pgx.Tx, shopID, itemID string, qty flo
 
 func seedSyntheticLotIfNeeded(ctx context.Context, tx pgx.Tx, shopID, itemID string) error {
 	var open float64
+	if _, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock(hashtextextended($1, 0))`, shopID+":"+itemID); err != nil {
+		return fmt.Errorf("lock synthetic lot seed: %w", err)
+	}
 	err := tx.QueryRow(ctx, `
 		SELECT COALESCE(SUM(qty_remaining),0) FROM "InventoryBatch"
 		WHERE shop_id = $1 AND item_id = $2 AND qty_remaining > 0`, shopID, itemID).Scan(&open)
 	if err != nil {
-		if tableMissing(err) {
-			return err // caller treats as soft
-		}
-		return nil // no rows / other — try projection path only if query worked
+		return fmt.Errorf("sum physical lots: %w", err)
 	}
 	if open > 0 {
 		return nil
@@ -155,7 +148,13 @@ func seedSyntheticLotIfNeeded(ctx context.Context, tx pgx.Tx, shopID, itemID str
 	err = tx.QueryRow(ctx, `
 		SELECT available_stock, avg_unit_cost::text FROM "InventoryProjection"
 		WHERE shop_id = $1 AND item_id = $2`, shopID, itemID).Scan(&stock, &avgStr)
-	if err != nil || stock <= 0 {
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil
+	}
+	if err != nil {
+		return fmt.Errorf("load projection for synthetic lot: %w", err)
+	}
+	if stock <= 0 {
 		return nil
 	}
 	uc := "0"
@@ -170,8 +169,8 @@ func seedSyntheticLotIfNeeded(ctx context.Context, tx pgx.Tx, shopID, itemID str
 		) VALUES ($1,$2,$3,$4,$5,$5,$6::numeric,$7,$7,$7)`,
 		uuid.New().String(), shopID, itemID, fmt.Sprintf("SYN-%d", now.Unix()),
 		stock, uc, now)
-	if tableMissing(err) {
-		return err
+	if err != nil {
+		return fmt.Errorf("seed synthetic inventory lot: %w", err)
 	}
-	return err
+	return nil
 }
