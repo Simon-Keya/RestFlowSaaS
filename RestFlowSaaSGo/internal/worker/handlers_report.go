@@ -168,5 +168,5 @@ func (h *ReportHandler) Run(ctx context.Context, job *Job, jobs *Store) error {
 		"to":          to,
 		"row_count":   rowCount,
 	}
-	return jobs.MarkSucceeded(ctx, job.ID, result)
+	return nil
 }
