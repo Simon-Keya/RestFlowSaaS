@@ -56,12 +56,9 @@ func main() {
 
 	es := eventstore.NewStore(pool, log)
 	runner := worker.NewRunner(pool, controlPool, es, log)
-	if cfg.IsProduction() {
-		if err := runner.CheckSchema(ctx); err != nil {
-			log.Error("schema", "error", err)
-			os.Exit(1)
-		}
-	} else if err := runner.EnsureSchema(ctx); err != nil {
+	// Schema lifecycle is migration-managed in every environment. The worker
+	// login has no DDL privileges and must never create production tables.
+	if err := runner.CheckSchema(ctx); err != nil {
 		log.Error("schema", "error", err)
 		os.Exit(1)
 	}
