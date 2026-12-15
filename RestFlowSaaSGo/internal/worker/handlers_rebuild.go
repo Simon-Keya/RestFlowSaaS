@@ -110,12 +110,6 @@ func (h *RebuildHandler) Run(ctx context.Context, job *Job, jobs *Store) error {
 		h.log.Info("rebuild progress", "job_id", job.ID, "processed", processed, "total", total)
 	}
 
-	_ = jobs.MarkSucceeded(ctx, job.ID, map[string]interface{}{
-		"processed": processed,
-		"total":     total,
-		"shop_id":   shopID,
-		"strategy":  "C_idempotent_upsert",
-	})
 	return nil
 }
 
