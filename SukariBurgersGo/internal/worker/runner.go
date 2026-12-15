@@ -50,19 +50,17 @@ func NewRunner(dataPool, controlPool *pgxpool.Pool, es *eventstore.Store, log *s
 }
 
 func (r *Runner) EnsureSchema(ctx context.Context) error {
-	return r.jobs.EnsureSchema(ctx)
+	return fmt.Errorf("runtime schema creation is disabled; apply database migrations")
 }
 
-// CheckSchema verifies production migrations without requiring DDL privileges.
+// CheckSchema verifies the migration-managed schema through a restricted RPC.
 func (r *Runner) CheckSchema(ctx context.Context) error {
-	var ready int
-	err := r.controlPool.QueryRow(ctx, `SELECT 1 FROM "BackgroundJob" LIMIT 1`).Scan(&ready)
-	if err != nil && err != pgx.ErrNoRows {
-		return fmt.Errorf("BackgroundJob schema is unavailable: %w", err)
+	var ready bool
+	if err := r.controlPool.QueryRow(ctx, `SELECT public.worker_check_schema()`).Scan(&ready); err != nil {
+		return fmt.Errorf("worker schema check RPC unavailable: %w", err)
 	}
-	_, err = r.controlPool.Exec(ctx, `SELECT 1 FROM "ReconcileMismatch" LIMIT 0`)
-	if err != nil {
-		return fmt.Errorf("ReconcileMismatch schema is unavailable: %w", err)
+	if !ready {
+		return fmt.Errorf("worker schema is unavailable; apply database migrations")
 	}
 	return nil
 }
