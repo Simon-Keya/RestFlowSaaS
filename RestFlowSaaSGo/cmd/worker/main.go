@@ -47,9 +47,9 @@ func main() {
 	}
 	defer pool.Close()
 
-	controlPool, err := repository.NewControlPlanePool(ctx, cfg)
+	controlPool, err := repository.NewWorkerControlPlanePool(ctx, cfg)
 	if err != nil {
-		log.Error("control-plane db", "error", err)
+		log.Error("worker control-plane db", "error", err)
 		os.Exit(1)
 	}
 	defer controlPool.Close()
