@@ -180,16 +180,8 @@ func (h *VarianceConsumptionHandler) Run(ctx context.Context, job *Job, jobs *St
 		}); err != nil {
 			return fmt.Errorf("update consumption job progress: %w", err)
 		}
-		return jobs.MarkSucceeded(ctx, job.ID, map[string]interface{}{
-			"shop_id": shopID, "from": from, "to": to, "scope": scope,
-			"variance_updated": updated, "variance_flagged": flagged,
-			"tolerance_pct": tol, "consumption_skus": len(usage),
-			"consumption_by_sku": usage,
-		})
+		return nil
 	}
 
-	return jobs.MarkSucceeded(ctx, job.ID, map[string]interface{}{
-		"shop_id": shopID, "from": from, "to": to, "scope": scope,
-		"variance_updated": updated, "variance_flagged": flagged, "tolerance_pct": tol,
-	})
+	return nil
 }
