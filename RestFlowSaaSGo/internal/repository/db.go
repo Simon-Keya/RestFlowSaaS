@@ -136,3 +136,32 @@ func NewControlPlanePool(ctx context.Context, cfg *config.Config) (*pgxpool.Pool
 	}
 	return pool, nil
 }
+
+
+// NewWorkerControlPlanePool is the dedicated job-lifecycle credential. It is
+// deliberately separate from the API/payment control-plane role.
+func NewWorkerControlPlanePool(ctx context.Context, cfg *config.Config) (*pgxpool.Pool, error) {
+	dbURL := strings.TrimSpace(cfg.WorkerControlDatabaseURL)
+	if cfg.IsProduction() && dbURL == "" {
+		return nil, fmt.Errorf("WORKER_CONTROL_DATABASE_URL is required in production")
+	}
+	if dbURL == "" { dbURL = cfg.DatabaseURL }
+	if cfg.IsProduction() && (dbURL == strings.TrimSpace(cfg.DatabaseURL) || dbURL == strings.TrimSpace(cfg.ControlDatabaseURL)) {
+		return nil, fmt.Errorf("WORKER_CONTROL_DATABASE_URL must use a distinct worker-only credential")
+	}
+	if cfg.IsProduction() && !strings.Contains(dbURL, "sslmode=") {
+		if strings.Contains(dbURL, "?") { dbURL += "&sslmode=require" } else { dbURL += "?sslmode=require" }
+	}
+	poolCfg, err := pgxpool.ParseConfig(dbURL)
+	if err != nil { return nil, fmt.Errorf("parse worker control-plane url: %w", err) }
+	poolCfg.ConnConfig.DefaultQueryExecMode = pgx.QueryExecModeSimpleProtocol
+	poolCfg.MaxConns = 2
+	poolCfg.MinConns = 0
+	poolCfg.MaxConnLifetime = 30 * time.Minute
+	poolCfg.MaxConnIdleTime = 5 * time.Minute
+	poolCfg.HealthCheckPeriod = 30 * time.Second
+	pool, err := pgxpool.NewWithConfig(ctx, poolCfg)
+	if err != nil { return nil, fmt.Errorf("create worker control-plane pool: %w", err) }
+	if err := pool.Ping(ctx); err != nil { pool.Close(); return nil, fmt.Errorf("ping worker control-plane database: %w", err) }
+	return pool, nil
+}
