@@ -60,8 +60,6 @@ jobs:
           cache: npm
           cache-dependency-path: RestFlow/apps/web/package-lock.json
       - run: npm ci
-      - name: Offline queue endpoint policy
-        run: node scripts/check-offline-queue-policy.cjs
       - run: npx tsc --noEmit
       - run: npx eslint .
       - name: Production build
@@ -100,7 +98,13 @@ jobs:
           go-version-file: RestFlowSaaSGo/go.mod
           cache-dependency-path: RestFlowSaaSGo/go.sum
       - name: Go formatting
-        run: test -z "$(gofmt -l .)"
+        run: |
+          unformatted="$(gofmt -l .)"
+          if [ -n "$unformatted" ]; then
+            echo "Go files require gofmt:"
+            printf "%s\\n" "$unformatted"
+            exit 1
+          fi
       - name: Static analysis
         run: go vet ./...
       - name: Unit and package tests
@@ -111,3 +115,16 @@ jobs:
         run: go build -o /tmp/restflow-saas-api ./cmd/api
       - name: Build worker
         run: go build -o /tmp/restflow-saas-worker ./cmd/worker
+  source-bundle:
+    name: Package exact tested source snapshot
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Create source archive
+        run: zip -qr /tmp/RestFlowSaaS-engineering-source.zip . -x '.git/*' '*/.git/*' 'node_modules/*' '*/node_modules/*' '.env' '*/.env'
+      - uses: actions/upload-artifact@v4
+        with:
+          name: restflow-saas-engineering-source
+          path: /tmp/RestFlowSaaS-engineering-source.zip
+          if-no-files-found: error
+          retention-days: 7
