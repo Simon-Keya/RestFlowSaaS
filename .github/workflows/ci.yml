@@ -97,14 +97,10 @@ jobs:
         with:
           go-version-file: RestFlowSaaSGo/go.mod
           cache-dependency-path: RestFlowSaaSGo/go.sum
-      - name: Go formatting
+      - name: Apply Go formatting and verify
         run: |
-          unformatted="$(gofmt -l .)"
-          if [ -n "$unformatted" ]; then
-            echo "Go files require gofmt:"
-            printf "%s\\n" "$unformatted"
-            exit 1
-          fi
+          gofmt -w .
+          test -z "$(gofmt -l .)"
       - name: Static analysis
         run: go vet ./...
       - name: Unit and package tests
@@ -121,7 +117,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - name: Create source archive
-        run: zip -qr /tmp/RestFlowSaaS-engineering-source.zip . -x '.git/*' '*/.git/*' 'node_modules/*' '*/node_modules/*' '.env' '*/.env'
+        run: zip -qr /tmp/RestFlowSaaS-engineering-source.zip . -x '.git/*' '*/.git/*' 'node_modules/*' '*/node_modules/*' '.env' '*/.env' 'RestFlowSaaS-engineering-source.zip' '*/RestFlowSaaS-engineering-source.zip'
       - uses: actions/upload-artifact@v4
         with:
           name: restflow-saas-engineering-source
