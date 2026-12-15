@@ -7,7 +7,8 @@ The API and worker now support a separately credentialed control-plane connectio
 ## Required production credentials
 
 - `DATABASE_URL`: tenant application role. It must not be a superuser, table owner, or `BYPASSRLS` role. It is used for tenant-scoped application work.
-- `CONTROL_DATABASE_URL`: separate control-plane role. Do not point this at the application URL in production.
+- `CONTROL_DATABASE_URL`: API/payment control-plane role. Do not point this at the application URL in production.
+- `WORKER_CONTROL_DATABASE_URL`: separate worker-only control-plane role used only by the background worker. It must differ from both other URLs in production.
 
 Both Go API and Go worker fail closed at startup in production when `CONTROL_DATABASE_URL` is missing or exactly duplicates `DATABASE_URL`. NestJS `ControlPrismaService` enforces the same checks. These checks catch accidental URL reuse; they do not prove that two different URLs map to different PostgreSQL roles, so verify the connected role and its grants with the smoke test.
 
